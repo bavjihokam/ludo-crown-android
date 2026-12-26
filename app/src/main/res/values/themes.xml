@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LudoCrown" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#091E4E</item>
+        <item name="android:navigationBarColor">#091E4E</item>
+        <item name="android:windowBackground">#0A2156</item>
+    </style>
+</resources>

@@ -1,0 +1,799 @@
+package com.ludocrown.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ludocrown.app.data.*
+import com.ludocrown.app.network.CloudNetState
+import com.ludocrown.app.ui.components.*
+import com.ludocrown.app.ui.theme.LudoPalette
+
+private enum class AdminSection(val icon: String, val label: String) {
+    OVERVIEW("📊", "Overview"),
+    LIVE_CONTROL("🎮", "Live Control"),
+    LIVE_OPS("📢", "Live Ops"),
+    ECONOMY("💰", "Economy"),
+    STORE_PROMOS("🛒", "Store/Promo"),
+    ADS("🎬", "Ads"),
+    GAME_QA("🎲", "Rules/QA"),
+    USERS("👥", "Users"),
+    INVENTORY("📦", "Cosmetics"),
+    AUDIT("🔐", "Security")
+}
+
+/**
+ * Full 10-Module Deep-Level Super Admin Console (PIN-Locked, Cloud-Synced with Next.js Web Admin!)
+ */
+@Composable
+fun SuperAdminConsoleScreen(
+    adminConfig: AdminLiveConfig,
+    auditLogs: List<AdminAuditEntry>,
+    profile: PlayerProfile,
+    friends: List<FriendEntry>,
+    cloudState: CloudNetState,
+    onUpdateConfig: (action: String, details: String, transform: (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
+    onAdjustPlayerWallet: (coinsDelta: Int, diamondsDelta: Int, xpDelta: Int) -> Unit,
+    onUnlockAllCosmetics: () -> Unit,
+    onTogglePlayerVipNoAds: (noAds: Boolean, kingPass: Boolean) -> Unit,
+    onResetDailyLimits: () -> Unit,
+    onOpenLiveSpectate: () -> Unit,
+    onSendTestPush: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    var unlocked by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+    var section by remember { mutableStateOf(AdminSection.OVERVIEW) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xFF061029), Color(0xFF030712))))
+    ) {
+        if (!unlocked) {
+            // PIN Gate Screen (Default PIN: 2580)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                RoyalModalPanel(title = "🛡️ SUPER ADMIN ACCESS", ribbonRed = true, onClose = onBack) {
+                    Text(
+                        "Enter Super Admin PIN (Default: 2580)",
+                        color = Color(0xFF93C5FD),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    // PIN Dots Display
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        for (i in 0 until 4) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0A1D4D))
+                                    .border(
+                                        2.dp,
+                                        if (pinError) Color(0xFFEF4444) else if (i < pinInput.length) LudoPalette.GoldGlow else Color(0xFF334155),
+                                        RoundedCornerShape(10.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (i < pinInput.length) "●" else "",
+                                    color = LudoPalette.GoldText,
+                                    fontSize = 20.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (pinError) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Incorrect PIN! Try again.", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    }
+                    Spacer(Modifier.height(14.dp))
+
+                    // Numeric Keypad
+                    val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("CLR", "0", "OK"))
+                    rows.forEach { r ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                            r.forEach { key ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 78.dp, height = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (key == "OK") Color(0xFF15803D) else if (key == "CLR") Color(0xFF991B1B) else Color(0xFF1E3A8A))
+                                        .border(1.5.dp, LudoPalette.GoldBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            pinError = false
+                                            when (key) {
+                                                "CLR" -> pinInput = ""
+                                                "OK" -> {
+                                                    if (pinInput == adminConfig.adminPin) unlocked = true
+                                                    else { pinError = true; pinInput = "" }
+                                                }
+                                                else -> if (pinInput.length < 4) {
+                                                    pinInput += key
+                                                    if (pinInput.length == 4 && pinInput == adminConfig.adminPin) {
+                                                        unlocked = true
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(key, color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@Box
+        }
+
+        // UNLOCKED SUPER ADMIN COMMAND CENTER
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Top Admin Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0B1C45))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GoldBackButton(onClick = onBack)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        OutlinedArcadeText("🛡️ SUPER ADMIN v4.0", fontSize = 16.sp, color = LudoPalette.GoldText)
+                        Text(
+                            if (cloudState.connected) "🌐 Synced Live with Web Dashboard" else "⚡ Local Admin Mode",
+                            color = if (cloudState.connected) Color(0xFF4ADE80) else Color(0xFFFACC15),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (adminConfig.maintenanceMode) Color(0xFFDC2626) else Color(0xFF15803D))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        if (adminConfig.maintenanceMode) "MAINT ON" else "LIVE",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            // Horizontal 9-Module Tab Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF071333))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AdminSection.entries.forEach { sec ->
+                    val active = sec == section
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) LudoPalette.CardGoldMid else Color(0xFF13295C))
+                            .border(1.5.dp, if (active) Color.White else Color(0xFF334155), RoundedCornerShape(12.dp))
+                            .clickable { section = sec }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(sec.icon, fontSize = 14.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            sec.label,
+                            color = if (active) Color(0xFF111827) else Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            // Active Admin Section Content
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (section) {
+                    AdminSection.OVERVIEW -> OverviewAdminTab(adminConfig, profile, cloudState, onUpdateConfig, onOpenLiveSpectate, onSendTestPush)
+                    AdminSection.LIVE_CONTROL -> LiveControlAdminTab(onOpenLiveSpectate)
+                    AdminSection.LIVE_OPS -> LiveOpsAdminTab(adminConfig, onUpdateConfig)
+                    AdminSection.ECONOMY -> EconomyAdminTab(adminConfig, profile, onUpdateConfig, onAdjustPlayerWallet, onResetDailyLimits)
+                    AdminSection.STORE_PROMOS -> StoreAndPromosAdminTab(adminConfig, profile, onUpdateConfig, onTogglePlayerVipNoAds)
+                    AdminSection.ADS -> AdsAdminTab(adminConfig, onUpdateConfig)
+                    AdminSection.GAME_QA -> GameRulesQaAdminTab(adminConfig, onUpdateConfig)
+                    AdminSection.USERS -> UsersModerationAdminTab(adminConfig, profile, friends, cloudState, onUpdateConfig, onAdjustPlayerWallet)
+                    AdminSection.INVENTORY -> CosmeticsAdminTab(adminConfig, profile, onUpdateConfig, onUnlockAllCosmetics)
+                    AdminSection.AUDIT -> SecurityAuditAdminTab(adminConfig, auditLogs, onUpdateConfig)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0B1C45))
+            .border(1.5.dp, LudoPalette.GoldBorder.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(title, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp)
+        content()
+    }
+}
+
+@Composable
+private fun AdminSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = LudoPalette.GoldText, checkedTrackColor = Color(0xFF15803D))
+        )
+    }
+}
+
+@Composable
+private fun LiveControlAdminTab(onOpenLiveSpectate: () -> Unit) {
+    val activeMatch by LiveMatchBridge.liveMatch.collectAsState()
+    val isPaused by LiveMatchBridge.paused.collectAsState()
+    val queuedDice by LiveMatchBridge.queuedNextDice.collectAsState()
+
+    if (activeMatch == null) {
+        AdminCard("🎮 LIVE GAME DIRECTOR (ONLINE & OFFLINE)") {
+            Text(
+                "No active match running right now. Start ANY Online, Computer, Pass N Play, Friends, or Tournament match — then tap Menu (☰) → 🛡️ ADMIN LIVE CONTROL inside the game, OR control it live from the Web Admin Dashboard!",
+                color = Color(0xFFBFDBFE),
+                fontSize = 12.sp
+            )
+            RoyalBluePillButton("📺 Open Live Spectate Arena", onOpenLiveSpectate, modifier = Modifier.fillMaxWidth())
+        }
+    } else {
+        LiveMatchDirectorPanel(
+            match = activeMatch!!,
+            isPaused = isPaused,
+            queuedNextDice = queuedDice,
+            onCommand = { LiveMatchBridge.dispatchCommand(it) }
+        )
+    }
+}
+
+@Composable
+private fun OverviewAdminTab(
+    cfg: AdminLiveConfig,
+    profile: PlayerProfile,
+    cloudState: CloudNetState,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
+    onOpenLiveSpectate: () -> Unit,
+    onSendTestPush: (String) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        KpiTile("Wallet Coins", formatCoins(profile.coins), "🪙", Modifier.weight(1f))
+        KpiTile("Diamonds", "${profile.diamonds}", "💎", Modifier.weight(1f))
+        KpiTile("Win Rate", "${if (profile.gamesPlayed > 0) profile.gamesWon * 100 / profile.gamesPlayed else 0}%", "🏆", Modifier.weight(1f))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        KpiTile("Cloud Status", if (cloudState.connected) "ONLINE" else "LOCAL", "🌐", Modifier.weight(1f))
+        KpiTile("Reward Mult", "${cfg.winRewardMultiplier}x", "⚡", Modifier.weight(1f))
+        KpiTile("QA Test Dice", if (cfg.qaTestModeEnabled) "ACTIVE" else "FAIR", "🎲", Modifier.weight(1f))
+    }
+
+    AdminCard("⚡ QUICK EMERGENCY CONTROLS") {
+        AdminSwitchRow("🚧 Emergency Maintenance Mode", cfg.maintenanceMode) { on ->
+            onUpdateConfig("TOGGLE_MAINTENANCE", "Maintenance = $on") { it.copy(maintenanceMode = on) }
+        }
+        AdminSwitchRow("🎬 Global Banner & Interstitial Ads", cfg.bannerAdsEnabled) { on ->
+            onUpdateConfig("TOGGLE_ADS", "Global Ads = $on") { it.copy(bannerAdsEnabled = on, interstitialAdsEnabled = on) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            RoyalBluePillButton("📺 Live Spectate", onOpenLiveSpectate, modifier = Modifier.weight(1f))
+            RoyalGreenPillButton("🔔 Test Push", { onSendTestPush("📢 Admin Test Alert: Ludo Crown v4.0 Live Ops Connected!") }, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun KpiTile(label: String, value: String, emoji: String, modifier: Modifier) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF0E2558))
+            .border(1.dp, Color(0xFF3B82F6), RoundedCornerShape(12.dp))
+            .padding(vertical = 10.dp, horizontal = 6.dp)
+    ) {
+        Text(emoji, fontSize = 20.sp)
+        Text(value, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 14.sp, maxLines = 1)
+        Text(label, color = Color(0xFFBFDBFE), fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun LiveOpsAdminTab(
+    cfg: AdminLiveConfig,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit
+) {
+    var tickerDraft by remember(cfg.globalAnnouncement) { mutableStateOf(cfg.globalAnnouncement) }
+    var maintDraft by remember(cfg.maintenanceMessage) { mutableStateOf(cfg.maintenanceMessage) }
+
+    AdminCard("📢 GLOBAL ANNOUNCEMENT TICKER (PUSHES TO ALL PHONES)") {
+        OutlinedTextField(
+            value = tickerDraft,
+            onValueChange = { tickerDraft = it },
+            label = { Text("Announcement Banner Text (blank to hide)") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            RoyalGreenPillButton("📡 BROADCAST LIVE", {
+                onUpdateConfig("BROADCAST_TICKER", tickerDraft.ifBlank { "Cleared ticker" }) { it.copy(globalAnnouncement = tickerDraft.trim()) }
+            }, modifier = Modifier.weight(1.3f))
+            RoyalBluePillButton("Clear", {
+                tickerDraft = ""
+                onUpdateConfig("CLEAR_TICKER", "Cleared announcement") { it.copy(globalAnnouncement = "") }
+            }, modifier = Modifier.weight(0.7f))
+        }
+    }
+
+    AdminCard("🚧 MAINTENANCE MODE & MESSAGE") {
+        AdminSwitchRow("Enable Maintenance Lock", cfg.maintenanceMode) { on ->
+            onUpdateConfig("MAINTENANCE_MODE", "Set maintenance=$on") { it.copy(maintenanceMode = on, maintenanceMessage = maintDraft) }
+        }
+        OutlinedTextField(
+            value = maintDraft,
+            onValueChange = { maintDraft = it },
+            label = { Text("Maintenance Screen Message") },
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+
+    AdminCard("🎛️ FEATURE FLAG KILL-SWITCHES (INSTANT CLOUD SYNC)") {
+        AdminSwitchRow("🌍 Online Multiplayer Mode", cfg.featureOnline) { v -> onUpdateConfig("FLAG_ONLINE", "$v") { it.copy(featureOnline = v) } }
+        AdminSwitchRow("🎙️ Friends & Adda 4G/5G Voice", cfg.featureFriendsVoice) { v -> onUpdateConfig("FLAG_VOICE", "$v") { it.copy(featureFriendsVoice = v) } }
+        AdminSwitchRow("⬠⬡ 5P & 6P Star-Arm Boards", cfg.feature5p6pBoards) { v -> onUpdateConfig("FLAG_5P6P", "$v") { it.copy(feature5p6pBoards = v) } }
+        AdminSwitchRow("🏆 Knockout Tournaments", cfg.featureTournament) { v -> onUpdateConfig("FLAG_TOURNAMENT", "$v") { it.copy(featureTournament = v) } }
+        AdminSwitchRow("🐍 Snakes & Ladders Mini-Game", cfg.featureSnakesLadders) { v -> onUpdateConfig("FLAG_SNAKES", "$v") { it.copy(featureSnakesLadders = v) } }
+        AdminSwitchRow("7️⃣ 7 Up Down Mini-Game", cfg.featureSevenUpDown) { v -> onUpdateConfig("FLAG_7UP", "$v") { it.copy(featureSevenUpDown = v) } }
+        AdminSwitchRow("🎡 Daily Spin Wheel", cfg.featureSpinWheel) { v -> onUpdateConfig("FLAG_SPIN", "$v") { it.copy(featureSpinWheel = v) } }
+        AdminSwitchRow("🎙️ Adda Social Voice Hub", cfg.featureAdda) { v -> onUpdateConfig("FLAG_ADDA", "$v") { it.copy(featureAdda = v) } }
+    }
+}
+
+@Composable
+private fun EconomyAdminTab(
+    cfg: AdminLiveConfig,
+    profile: PlayerProfile,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
+    onAdjustPlayerWallet: (Int, Int, Int) -> Unit,
+    onResetDailyLimits: () -> Unit
+) {
+    AdminCard("💰 DIRECT WALLET & XP CONTROLLER") {
+        Text("Current: 🪙 ${formatCoins(profile.coins)} • 💎 ${profile.diamonds} • Lv.${profile.level} (XP ${profile.xp})", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            RoyalGreenPillButton("+10K 🪙", { onAdjustPlayerWallet(10000, 0, 0) }, modifier = Modifier.weight(1f))
+            RoyalGreenPillButton("+1L 🪙", { onAdjustPlayerWallet(100000, 0, 0) }, modifier = Modifier.weight(1f))
+            RoyalBluePillButton("+500 💎", { onAdjustPlayerWallet(0, 500, 0) }, modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            RoyalBluePillButton("+500 XP", { onAdjustPlayerWallet(0, 0, 500) }, modifier = Modifier.weight(1f))
+            RoyalGreenPillButton("🔄 Reset Daily & Spins", onResetDailyLimits, modifier = Modifier.weight(1.4f))
+        }
+    }
+
+    AdminCard("⚡ GLOBAL WIN MULTIPLIER & HOUSE RAKE") {
+        Text("Win Reward Multiplier: ${cfg.winRewardMultiplier}x", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(1.0f, 2.0f, 3.0f, 5.0f).forEach { m ->
+                val sel = cfg.winRewardMultiplier == m
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (sel) LudoPalette.CardGoldMid else Color(0xFF13295C))
+                        .clickable { onUpdateConfig("SET_MULTIPLIER", "${m}x") { it.copy(winRewardMultiplier = m) } }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("${m.toInt()}X", color = if (sel) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black) }
+            }
+        }
+        Text("Online Table Rake / Commission: ${cfg.houseRakePercent}%", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(0, 5, 10, 15, 20).forEach { r ->
+                val sel = cfg.houseRakePercent == r
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (sel) Color(0xFF15803D) else Color(0xFF13295C))
+                        .clickable { onUpdateConfig("SET_RAKE", "$r%") { it.copy(houseRakePercent = r) } }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("$r%", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreAndPromosAdminTab(
+    cfg: AdminLiveConfig,
+    profile: PlayerProfile,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
+    onTogglePlayerVipNoAds: (Boolean, Boolean) -> Unit
+) {
+    var newPromoCode by remember { mutableStateOf("") }
+    var newPromoCoins by remember { mutableStateOf("5000") }
+    var newPromoDiamonds by remember { mutableStateOf("50") }
+
+    AdminCard("👑 VIP & NO-ADS OVERRIDE") {
+        AdminSwitchRow("🚫 Grant NO ADS to Current Account", profile.noAds) { onTogglePlayerVipNoAds(it, profile.kingPassActive) }
+        AdminSwitchRow("👑 Grant CROWN PASS VIP to Current Account", profile.kingPassActive) { onTogglePlayerVipNoAds(profile.noAds || it, it) }
+        AdminSwitchRow("🔥 Enable 50% OFF Flash Deal Banner", cfg.flashSale50Active) { on ->
+            onUpdateConfig("FLASH_SALE", "$on") { it.copy(flashSale50Active = on) }
+        }
+    }
+
+    AdminCard("🎟️ PROMO CODE MANAGER (LIVE SYNCED)") {
+        OutlinedTextField(value = newPromoCode, onValueChange = { newPromoCode = it.uppercase().take(14) }, label = { Text("New Code (e.g. BONUS2026)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = newPromoCoins, onValueChange = { newPromoCoins = it.filter(Char::isDigit) }, label = { Text("Coins") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(value = newPromoDiamonds, onValueChange = { newPromoDiamonds = it.filter(Char::isDigit) }, label = { Text("Diamonds") }, singleLine = true, modifier = Modifier.weight(1f))
+        }
+        RoyalGreenPillButton("+ CREATE PROMO CODE", {
+            if (newPromoCode.isNotBlank()) {
+                val item = PromoCodeItem(newPromoCode.trim(), newPromoCoins.toIntOrNull() ?: 1000, newPromoDiamonds.toIntOrNull() ?: 10, true)
+                onUpdateConfig("ADD_PROMO", item.code) { it.copy(promoCodes = listOf(item) + it.promoCodes.filter { p -> p.code != item.code }) }
+                newPromoCode = ""
+            }
+        }, modifier = Modifier.fillMaxWidth())
+
+        cfg.promoCodes.forEach { p ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF071333))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(p.code, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                    Text("+${formatCoins(p.rewardCoins)} 🪙  +${p.rewardDiamonds} 💎", color = Color(0xFFBFDBFE), fontSize = 11.sp)
+                }
+                Text(
+                    if (p.active) "ACTIVE ✓" else "OFF",
+                    color = if (p.active) Color(0xFF4ADE80) else Color(0xFFF87171),
+                    fontWeight = FontWeight.Black,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable {
+                        onUpdateConfig("TOGGLE_PROMO", p.code) { cur ->
+                            cur.copy(promoCodes = cur.promoCodes.map { if (it.code == p.code) it.copy(active = !it.active) else it })
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdsAdminTab(
+    cfg: AdminLiveConfig,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit
+) {
+    var bannerId by remember(cfg.admobBannerId) { mutableStateOf(cfg.admobBannerId) }
+    var rewardedId by remember(cfg.admobRewardedId) { mutableStateOf(cfg.admobRewardedId) }
+
+    AdminCard("🎬 ADMOB & AD PLACEMENT CONTROLS") {
+        AdminSwitchRow("Banner Ads (Setup & Board Top)", cfg.bannerAdsEnabled) { v -> onUpdateConfig("AD_BANNER", "$v") { it.copy(bannerAdsEnabled = v) } }
+        AdminSwitchRow("Interstitial Ads (Post-Match)", cfg.interstitialAdsEnabled) { v -> onUpdateConfig("AD_INTERSTITIAL", "$v") { it.copy(interstitialAdsEnabled = v) } }
+        AdminSwitchRow("Rewarded Video Ads (+Coins/Boost)", cfg.rewardedAdsEnabled) { v -> onUpdateConfig("AD_REWARDED", "$v") { it.copy(rewardedAdsEnabled = v) } }
+
+        Text("Rewarded Video Payout: ${formatCoins(cfg.rewardedAdCoinPayout)} 🪙", color = LudoPalette.GoldText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(500, 1000, 2000, 5000).forEach { amt ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (cfg.rewardedAdCoinPayout == amt) Color(0xFF15803D) else Color(0xFF13295C))
+                        .clickable { onUpdateConfig("AD_PAYOUT", "$amt") { it.copy(rewardedAdCoinPayout = amt) } }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("$amt", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+            }
+        }
+
+        OutlinedTextField(value = bannerId, onValueChange = { bannerId = it }, label = { Text("AdMob Banner Unit ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = rewardedId, onValueChange = { rewardedId = it }, label = { Text("AdMob Rewarded Unit ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        RoyalBluePillButton("💾 Save AdMob IDs", {
+            onUpdateConfig("SAVE_ADMOB_IDS", "Updated Ad Unit IDs") { it.copy(admobBannerId = bannerId.trim(), admobRewardedId = rewardedId.trim()) }
+        }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun GameRulesQaAdminTab(
+    cfg: AdminLiveConfig,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit
+) {
+    AdminCard("⏱️ TURN TIMERS & AI DIFFICULTY") {
+        Text("Classic Turn Timer: ${cfg.classicTurnSeconds}s", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(10, 15, 20, 30).forEach { s ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (cfg.classicTurnSeconds == s) LudoPalette.CardGoldMid else Color(0xFF13295C))
+                        .clickable { onUpdateConfig("SET_TIMER", "${s}s") { it.copy(classicTurnSeconds = s) } }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("${s}s", color = if (cfg.classicTurnSeconds == s) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black) }
+            }
+        }
+        Text("Bot AI Intelligence: ${cfg.aiDifficulty}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf("EASY", "MEDIUM", "PRO", "RUTHLESS").forEach { lvl ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (cfg.aiDifficulty == lvl) Color(0xFF7E22CE) else Color(0xFF13295C))
+                        .clickable { onUpdateConfig("SET_AI_LEVEL", lvl) { it.copy(aiDifficulty = lvl) } }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text(lvl, color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+            }
+        }
+    }
+
+    AdminCard("🧪 DESIGNATED QA TEST DICE CONTROLLER") {
+        Text(
+            "For QA testing captures, safe stars & home finishes. Shows a visible [QA TEST MODE] banner on the board when active!",
+            color = Color(0xFFFDE047),
+            fontSize = 11.sp
+        )
+        AdminSwitchRow("Enable QA Test Dice Mode", cfg.qaTestModeEnabled) { on ->
+            onUpdateConfig("QA_TEST_MODE", "$on") { it.copy(qaTestModeEnabled = on, qaForcedDice = if (!on) 0 else it.qaForcedDice) }
+        }
+        if (cfg.qaTestModeEnabled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(0, 1, 2, 3, 4, 5, 6).forEach { d ->
+                    val sel = cfg.qaForcedDice == d
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) Color(0xFFDC2626) else Color(0xFF13295C))
+                            .border(1.dp, LudoPalette.GoldBorder, RoundedCornerShape(8.dp))
+                            .clickable { onUpdateConfig("QA_FORCE_DICE", if (d == 0) "RNG" else "Force $d") { it.copy(qaForcedDice = d) } }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text(if (d == 0) "RNG" else "$d", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsersModerationAdminTab(
+    cfg: AdminLiveConfig,
+    profile: PlayerProfile,
+    friends: List<FriendEntry>,
+    cloudState: CloudNetState,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
+    onAdjustPlayerWallet: (Int, Int, Int) -> Unit
+) {
+    var targetUser by remember { mutableStateOf("") }
+
+    AdminCard("👥 BAN / MUTE USER MODERATION") {
+        OutlinedTextField(value = targetUser, onValueChange = { targetUser = it }, label = { Text("Username to Ban / Unban") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(21.dp))
+                    .background(Color(0xFFDC2626))
+                    .clickable {
+                        if (targetUser.isNotBlank()) {
+                            onUpdateConfig("BAN_USER", targetUser.trim()) { it.copy(bannedUsernames = it.bannedUsernames + targetUser.trim()) }
+                            targetUser = ""
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) { Text("🚫 BAN USER", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+            RoyalBluePillButton("🔊 MUTE", {
+                if (targetUser.isNotBlank()) {
+                    onUpdateConfig("MUTE_USER", targetUser.trim()) { it.copy(mutedUsernames = it.mutedUsernames + targetUser.trim()) }
+                    targetUser = ""
+                }
+            }, modifier = Modifier.weight(1f))
+        }
+
+        if (cfg.bannedUsernames.isNotEmpty()) {
+            Text("Banned Users (tap to unban):", color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            cfg.bannedUsernames.forEach { u ->
+                Text(
+                    "🚫 $u  [UNBAN]",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF7F1D1D))
+                        .clickable { onUpdateConfig("UNBAN_USER", u) { it.copy(bannedUsernames = it.bannedUsernames - u) } }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+
+    AdminCard("👤 ACTIVE DIRECTORY (${friends.size + 1 + cloudState.liveLeaderboard.size} PROFILES)") {
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF13295C)).padding(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("${profile.name} (YOU • SUPER_ADMIN)", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                Text("Lv.${profile.level} • W:${profile.gamesWon}/${profile.gamesPlayed} • 🪙${formatCoins(profile.coins)}", color = Color.White, fontSize = 11.sp)
+            }
+            RoyalGreenPillButton("+5K", { onAdjustPlayerWallet(5000, 0, 0) })
+        }
+        friends.forEach { f ->
+            val banned = f.name in cfg.bannedUsernames
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF071333)).padding(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${f.avatarEmoji} ${f.name} (Lv.${f.level})", color = if (banned) Color(0xFFF87171) else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (banned) "UNBAN" else "BAN",
+                    color = if (banned) Color(0xFF4ADE80) else Color(0xFFF87171),
+                    fontWeight = FontWeight.Black,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable {
+                        onUpdateConfig(if (banned) "UNBAN_USER" else "BAN_USER", f.name) {
+                            it.copy(bannedUsernames = if (banned) it.bannedUsernames - f.name else it.bannedUsernames + f.name)
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CosmeticsAdminTab(
+    cfg: AdminLiveConfig,
+    profile: PlayerProfile,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
+    onUnlockAllCosmetics: () -> Unit
+) {
+    AdminCard("📦 INVENTORY & COSMETIC CONTROL") {
+        Text("Owned Items: ${profile.ownedItems.size} unlocked", color = Color(0xFFBFDBFE), fontSize = 12.sp)
+        RoyalGreenPillButton("🔓 UNLOCK ALL 50+ COSMETICS (DICE/TOKENS/THEMES)", onUnlockAllCosmetics, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        Text("Global Inventory Coin Discount: ${cfg.globalStoreDiscountPercent}%", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(0, 20, 50, 80).forEach { d ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (cfg.globalStoreDiscountPercent == d) LudoPalette.CardGoldMid else Color(0xFF13295C))
+                        .clickable { onUpdateConfig("STORE_DISCOUNT", "$d%") { it.copy(globalStoreDiscountPercent = d) } }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("$d%", color = if (cfg.globalStoreDiscountPercent == d) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecurityAuditAdminTab(
+    cfg: AdminLiveConfig,
+    auditLogs: List<AdminAuditEntry>,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit
+) {
+    var newPin by remember { mutableStateOf("") }
+
+    AdminCard("🔐 ADMIN PIN & SECURITY") {
+        Text("Role: SUPER_ADMIN • Current PIN: ${cfg.adminPin}", color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = newPin,
+                onValueChange = { newPin = it.filter(Char::isDigit).take(4) },
+                label = { Text("New 4-Digit PIN") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            RoyalGreenPillButton("UPDATE", {
+                if (newPin.length == 4) {
+                    onUpdateConfig("CHANGE_PIN", "Updated Super Admin PIN") { it.copy(adminPin = newPin) }
+                    newPin = ""
+                }
+            })
+        }
+    }
+
+    AdminCard("📜 IMMUTABLE ADMIN AUDIT LOG (${auditLogs.size})") {
+        auditLogs.take(25).forEach { log ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF071333))
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("[${log.source}] ${log.action}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    Text(log.details, color = Color.White, fontSize = 11.sp)
+                }
+                Text(log.time, color = Color(0xFF94A3B8), fontSize = 10.sp)
+            }
+        }
+    }
+}
