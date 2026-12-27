@@ -59,6 +59,7 @@ class CloudMultiplayerManager {
     private var ws: WebSocket? = null
     private var packetId = 1
     private val pendingTopics = mutableSetOf<String>()
+    @Volatile private var lastLiveMatchSnapshotJson: String? = null
 
     var onRoomEvent: ((topic: String, payload: String) -> Unit)? = null
     var onVoiceEvent: ((payload: String) -> Unit)? = null
@@ -99,6 +100,10 @@ class CloudMultiplayerManager {
                         pendingTopics.add("ludocrown/v5/spectate/matches")
                         pendingTopics.toList().forEach { t ->
                             webSocket.send(buildMqttSubscribe(packetId++, t).toByteString())
+                        }
+                        // Immediately flush any cached active match snapshot so Web Admin loads board instantly!
+                        lastLiveMatchSnapshotJson?.let { cached ->
+                            publishToTopic("ludocrown/v4/match/live_state", "MATCH_STATE", cached, retain = true)
                         }
                     }
                     3 -> { // PUBLISH
@@ -199,9 +204,12 @@ class CloudMultiplayerManager {
     }
 
     fun publishLiveMatchSnapshot(snapshotJson: String) {
+        lastLiveMatchSnapshotJson = snapshotJson
+        ensureConnected()
         if (!_state.value.connected) return
-        publishToTopic("ludocrown/v4/match/live_state", "MATCH_STATE", snapshotJson)
-        publishToTopic("ludocrown/v5/spectate/matches", "SPECTATE_STATE", snapshotJson)
+        // RETAIN = true ensures Web Admin gets the latest gameboard in <100ms the instant it connects!
+        publishToTopic("ludocrown/v4/match/live_state", "MATCH_STATE", snapshotJson, retain = true)
+        publishToTopic("ludocrown/v5/spectate/matches", "SPECTATE_STATE", snapshotJson, retain = false)
     }
 
     fun publishAdminConfig(configJson: String) {
@@ -273,11 +281,11 @@ class CloudMultiplayerManager {
         }
     }
 
-    fun publishToTopic(topic: String, cmd: String, data: String) {
+    fun publishToTopic(topic: String, cmd: String, data: String, retain: Boolean = false) {
         val fullPayload = "${_state.value.clientId}|$cmd|$data"
         scope.launch {
             try {
-                ws?.send(buildMqttPublish(topic, fullPayload).toByteString())
+                ws?.send(buildMqttPublish(topic, fullPayload, retain).toByteString())
             } catch (_: Exception) {
             }
         }
@@ -340,14 +348,14 @@ class CloudMultiplayerManager {
         return pkt.toByteArray()
     }
 
-    private fun buildMqttPublish(topic: String, message: String): ByteArray {
+    private fun buildMqttPublish(topic: String, message: String, retain: Boolean = false): ByteArray {
         val body = ByteArrayOutputStream()
         writeUtf8(body, topic)
         body.write(message.toByteArray(Charsets.UTF_8))
         val payload = body.toByteArray()
 
         val pkt = ByteArrayOutputStream()
-        pkt.write(0x30) // PUBLISH QoS 0
+        pkt.write(if (retain) 0x31 else 0x30) // PUBLISH QoS 0 (+ RETAIN bit if requested!)
         writeVarLen(pkt, payload.size)
         pkt.write(payload)
         return pkt.toByteArray()

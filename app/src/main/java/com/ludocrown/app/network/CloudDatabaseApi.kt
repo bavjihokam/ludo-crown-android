@@ -36,6 +36,12 @@ data class ServerWalletSync(
     val referralCode: String
 )
 
+data class LiveAdminControlState(
+    val adminDiceBySeat: Map<Int, Int> = emptyMap(),
+    val adminRepeatSeats: Set<Int> = emptySet(),
+    val pendingCommands: List<Triple<String, String, String>> = emptyList() // (id, cmd, args)
+)
+
 class CloudDatabaseApi(context: Context) {
     private val defaultProdUrl = "https://ludo-crown-admin.vercel.app"
     private val prefs = context.getSharedPreferences("ludo_crown_db_api", Context.MODE_PRIVATE)
@@ -1088,6 +1094,147 @@ class CloudDatabaseApi(context: Context) {
                         onLoaded(rObj?.let { parseActiveRoom(it) })
                     }
                 }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun publishLiveMatchToMongo(snapshotJson: String) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("snapshot", JSONObject(snapshotJson))
+                }
+                val req = Request.Builder()
+                    .url("$base/api/match/live")
+                    .post(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Fast synchronous fetch of authoritative Admin rigged dice & pending commands from MongoDB `/api/match/live`.
+     * Called on Dispatchers.IO in parallel with the 330ms dice tumble animation so commands set in Chrome on the
+     * SAME phone are NEVER lost when MQTT pauses in the background!
+     */
+    fun fetchLiveAdminControlsSync(): LiveAdminControlState? {
+        val base = _status.value.apiBaseUrl
+        return try {
+            val fastClient = client.newBuilder()
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder().url("$base/api/match/live").get().build()
+            fastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val root = JSONObject(resp.body?.string() ?: "{}")
+                val diceObj = root.optJSONObject("adminDiceBySeat")
+                val diceMap = mutableMapOf<Int, Int>()
+                if (diceObj != null) {
+                    val keys = diceObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val seat = k.toIntOrNull()
+                        val v = diceObj.optInt(k, 0)
+                        if (seat != null && v in 1..6) diceMap[seat] = v
+                    }
+                }
+                val repArr = root.optJSONArray("adminRepeatSeats")
+                val repSet = mutableSetOf<Int>()
+                if (repArr != null) {
+                    for (i in 0 until repArr.length()) repSet.add(repArr.optInt(i))
+                }
+                val cmdArr = root.optJSONArray("pendingCommands")
+                val cmds = mutableListOf<Triple<String, String, String>>()
+                if (cmdArr != null) {
+                    for (i in 0 until cmdArr.length()) {
+                        val co = cmdArr.getJSONObject(i)
+                        val id = co.optString("id", "")
+                        val cmd = co.optString("cmd", "")
+                        val args = co.optString("args", "")
+                        if (id.isNotBlank() && cmd.isNotBlank()) cmds.add(Triple(id, cmd, args))
+                    }
+                }
+                LiveAdminControlState(diceMap, repSet, cmds)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun setAdminDiceInMongo(seatIndex: Int, value: Int, repeatLock: Boolean) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "SET_PLAYER_DICE")
+                    put("seatIndex", seatIndex)
+                    put("value", value)
+                    put("repeatLock", repeatLock)
+                }
+                val req = Request.Builder()
+                    .url("$base/api/match/live")
+                    .patch(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun clearAllAdminDiceInMongo() {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply { put("action", "CLEAR_ALL_DICE") }
+                val req = Request.Builder()
+                    .url("$base/api/match/live")
+                    .patch(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun consumeAdminDiceInMongo(seatIndex: Int) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "CONSUME_DICE")
+                    put("seatIndex", seatIndex)
+                }
+                val req = Request.Builder()
+                    .url("$base/api/match/live")
+                    .patch(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun ackAdminCommandsInMongo(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val arr = org.json.JSONArray()
+                ids.forEach { arr.put(it) }
+                val body = JSONObject().apply {
+                    put("action", "ACK_COMMANDS")
+                    put("ids", arr)
+                }
+                val req = Request.Builder()
+                    .url("$base/api/match/live")
+                    .patch(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().close()
             } catch (_: Exception) {
             }
         }

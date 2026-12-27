@@ -81,19 +81,35 @@ class MainActivity : ComponentActivity() {
         LiveMatchBridge.onSnapshotUpdated = { snap ->
             val snapJson = com.google.gson.Gson().toJson(snap)
             cloudManager.publishLiveMatchSnapshot(snapJson)
+            // Fast MongoDB mirror for ALL matches (Online + Offline) so Web Admin board loads instantly!
+            dbApi.publishLiveMatchToMongo(snapJson)
             if (snap.roomCode.isNotBlank() && !snap.roomCode.startsWith("LOCAL_")) {
                 dbApi.publishRoomHeartbeat(snap.roomCode, if (snap.active) snapJson else null, finished = !snap.active)
             }
         }
         cloudManager.onRemoteMatchDirectorCmd = { cmd, args ->
             when (cmd) {
-                "SET_DICE" -> args.toIntOrNull()?.let {
-                    LiveMatchBridge.dispatchCommand(AdminMatchCommand.SetCurrentDice(it))
-                    adminRepo.logAudit("WEB_ADMIN", "LIVE_SET_DICE", "Dice = $it")
+                "REQ_STATE" -> {
+                    LiveMatchBridge.republishCurrentState()
                 }
-                "QUEUE_DICE" -> args.toIntOrNull()?.let {
-                    LiveMatchBridge.dispatchCommand(AdminMatchCommand.QueueNextDice(it))
-                    adminRepo.logAudit("WEB_ADMIN", "LIVE_QUEUE_DICE", "Next = $it")
+                "SET_PLAYER_DICE" -> {
+                    val p = args.split(",")
+                    if (p.size >= 2) {
+                        val seat = p[0].toIntOrNull() ?: 0
+                        val value = p[1].toIntOrNull() ?: 0
+                        val repeat = p.getOrNull(2) == "1"
+                        LiveMatchBridge.dispatchCommand(AdminMatchCommand.SetPlayerDice(seat, value, repeat))
+                        adminRepo.logAudit("WEB_ADMIN", "LIVE_PLAYER_DICE", "Seat $seat -> ${if (value == 0) "RNG" else value} (repeat=$repeat)")
+                    }
+                }
+                "QUEUE_DICE" -> args.toIntOrNull()?.let { v ->
+                    val seat = LiveMatchBridge.liveMatch.value?.currentTurnSeat ?: 0
+                    LiveMatchBridge.dispatchCommand(AdminMatchCommand.SetPlayerDice(seat, v, false))
+                    adminRepo.logAudit("WEB_ADMIN", "LIVE_QUEUE_DICE", "Seat $seat -> $v")
+                }
+                "CLEAR_ALL_DICE" -> {
+                    LiveMatchBridge.dispatchCommand(AdminMatchCommand.ClearAllDice)
+                    adminRepo.logAudit("WEB_ADMIN", "LIVE_CLEAR_DICE", "Reset all seats to Fair RNG")
                 }
                 "TELEPORT" -> {
                     val p = args.split(",")
@@ -154,6 +170,12 @@ class MainActivity : ComponentActivity() {
                 LudoCrownApp(repository, adminRepo, rmgRepo, soundEngine, lanManager, cloudManager, cloudVoice, dbApi, notifHelper)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        cloudManager.ensureConnected()
+        LiveMatchBridge.republishCurrentState()
     }
 
     override fun onDestroy() {
@@ -347,7 +369,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "5.1.0"
+                version = "5.2.1"
             )
         }
     }
@@ -640,6 +662,7 @@ private fun LudoCrownApp(
                             lanManager = lanManager,
                             cloudManager = cloudManager,
                             cloudVoice = cloudVoice,
+                            dbApi = dbApi,
                             onSpendDiamonds = { cost ->
                                 if (profile.diamonds >= cost) {
                                     repo.addDiamonds(-cost)

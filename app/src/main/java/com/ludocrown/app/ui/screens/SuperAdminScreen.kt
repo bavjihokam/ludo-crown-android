@@ -318,12 +318,13 @@ private fun AdminSwitchRow(label: String, checked: Boolean, onCheckedChange: (Bo
 private fun LiveControlAdminTab(onOpenLiveSpectate: () -> Unit) {
     val activeMatch by LiveMatchBridge.liveMatch.collectAsState()
     val isPaused by LiveMatchBridge.paused.collectAsState()
-    val queuedDice by LiveMatchBridge.queuedNextDice.collectAsState()
+    val queuedDiceBySeat by LiveMatchBridge.queuedDiceBySeat.collectAsState()
+    val repeatLockSeats by LiveMatchBridge.repeatLockSeats.collectAsState()
 
     if (activeMatch == null) {
         AdminCard("🎮 LIVE GAME DIRECTOR (ONLINE & OFFLINE)") {
             Text(
-                "No active match running right now. Start ANY Online, Computer, Pass N Play, Friends, or Tournament match — then tap Menu (☰) → 🛡️ ADMIN LIVE CONTROL inside the game, OR control it live from the Web Admin Dashboard!",
+                "No active match running right now. Start ANY Online, Cash, Computer, Pass N Play, Friends, or Tournament match — then tap Menu (☰) → 🛡️ ADMIN LIVE CONTROL inside the game, OR control it live from the Web Admin Dashboard!",
                 color = Color(0xFFBFDBFE),
                 fontSize = 12.sp
             )
@@ -333,7 +334,8 @@ private fun LiveControlAdminTab(onOpenLiveSpectate: () -> Unit) {
         LiveMatchDirectorPanel(
             match = activeMatch!!,
             isPaused = isPaused,
-            queuedNextDice = queuedDice,
+            queuedDiceBySeat = queuedDiceBySeat,
+            repeatLockSeats = repeatLockSeats,
             onCommand = { LiveMatchBridge.dispatchCommand(it) }
         )
     }

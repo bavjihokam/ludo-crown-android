@@ -40,13 +40,18 @@ import com.ludocrown.app.ads.LudoAdBannerStrip
 import com.ludocrown.app.audio.SoundEngine
 import com.ludocrown.app.data.*
 import com.ludocrown.app.engine.*
+import com.ludocrown.app.network.CloudDatabaseApi
 import com.ludocrown.app.network.CloudMultiplayerManager
 import com.ludocrown.app.network.CloudVoiceManager
 import com.ludocrown.app.network.LanMultiplayerManager
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -62,6 +67,7 @@ fun LudoGameScreen(
     lanManager: LanMultiplayerManager,
     cloudManager: CloudMultiplayerManager,
     cloudVoice: CloudVoiceManager,
+    dbApi: CloudDatabaseApi,
     onSpendDiamonds: (Int) -> Boolean,
     onRemoveAdsClick: () -> Unit,
     onMatchFinished: (won: Boolean, rank: Int, coinsDelta: Int, captures: Int, sixes: Int, opponentName: String) -> Unit,
@@ -90,7 +96,8 @@ fun LudoGameScreen(
     var adminPinUnlockedInMatch by remember { mutableStateOf(false) }
     var directorPinDraft by remember { mutableStateOf("") }
     var isMatchPaused by remember { mutableStateOf(false) }
-    val queuedNextDice by LiveMatchBridge.queuedNextDice.collectAsState()
+    val queuedDiceBySeat by LiveMatchBridge.queuedDiceBySeat.collectAsState()
+    val repeatLockSeats by LiveMatchBridge.repeatLockSeats.collectAsState()
     var floatingReaction by remember { mutableStateOf<Pair<String, String>?>(null) }
     var captureFlashText by remember { mutableStateOf<String?>(null) }
     var resultRecorded by remember(config) { mutableStateOf(false) }
@@ -118,23 +125,55 @@ fun LudoGameScreen(
         showGameStartBanner = false
     }
 
-    // Publish Live Match State to LiveMatchBridge (Offline Admin + Live Cloud Web Admin!)
-    LaunchedEffect(match, isMatchPaused, queuedNextDice) {
-        LiveMatchBridge.publishState(match, isMatchPaused, queuedNextDice)
+    // Instantly Publish Live Match State to LiveMatchBridge (Offline Admin + Live Cloud Web Admin!)
+    LaunchedEffect(match, isMatchPaused, queuedDiceBySeat, repeatLockSeats) {
+        LiveMatchBridge.publishState(match, isMatchPaused, queuedDiceBySeat, repeatLockSeats)
+    }
+
+    // Durable MongoDB Admin Command Poller (100% reliable even when switching Chrome <-> App on the same phone!)
+    val handledServerCmdIds = remember(config) { mutableSetOf<String>() }
+    LaunchedEffect(config) {
+        while (true) {
+            val srv = withContext(Dispatchers.IO) { dbApi.fetchLiveAdminControlsSync() }
+            if (srv != null) {
+                LiveMatchBridge.syncFromServerDice(srv.adminDiceBySeat, srv.adminRepeatSeats)
+                val freshCmds = srv.pendingCommands.filter { it.first !in handledServerCmdIds }
+                if (freshCmds.isNotEmpty()) {
+                    val ackIds = mutableListOf<String>()
+                    freshCmds.forEach { (id, cmd, args) ->
+                        handledServerCmdIds.add(id)
+                        ackIds.add(id)
+                        when (cmd) {
+                            "TELEPORT" -> {
+                                val p = args.split(",")
+                                if (p.size == 3) {
+                                    LiveMatchBridge.dispatchCommand(
+                                        AdminMatchCommand.TeleportToken(
+                                            p[0].toIntOrNull() ?: 0,
+                                            p[1].toIntOrNull() ?: 0,
+                                            p[2].toIntOrNull() ?: 0
+                                        )
+                                    )
+                                }
+                            }
+                            "FORCE_TURN" -> args.toIntOrNull()?.let { LiveMatchBridge.dispatchCommand(AdminMatchCommand.ForceTurnSeat(it)) }
+                            "PAUSE" -> LiveMatchBridge.dispatchCommand(AdminMatchCommand.SetPaused(args == "true"))
+                            "DECLARE_WINNER" -> args.toIntOrNull()?.let { LiveMatchBridge.dispatchCommand(AdminMatchCommand.DeclareWinner(it)) }
+                        }
+                    }
+                    dbApi.ackAdminCommandsInMongo(ackIds)
+                }
+            }
+            delay(1200)
+        }
     }
 
     // Listen for Live Admin Director Commands (both In-App Offline & Remote Web Admin!)
     DisposableEffect(config) {
         LiveMatchBridge.onExecuteCommand = { cmd ->
             when (cmd) {
-                is AdminMatchCommand.SetCurrentDice -> {
-                    diceAnimValue = cmd.value.coerceIn(1, 6)
-                    match = LudoEngine.adminOverrideCurrentDice(match, cmd.value)
-                    sound.playDiceRoll()
-                }
-                is AdminMatchCommand.QueueNextDice -> {
-                    match = match.copy(bannerText = if (cmd.value in 1..6) "🛡️ Next Dice Locked = ${cmd.value}" else "🛡️ Fair RNG Restored")
-                }
+                is AdminMatchCommand.SetPlayerDice -> { /* Handled silently in LiveMatchBridge — NO auto-roll! */ }
+                is AdminMatchCommand.ClearAllDice -> { /* Handled silently in LiveMatchBridge */ }
                 is AdminMatchCommand.TeleportToken -> {
                     match = LudoEngine.adminTeleportToken(match, cmd.seatIndex, cmd.tokenId, cmd.newProgress)
                     sound.playTokenExit()
@@ -178,13 +217,22 @@ fun LudoGameScreen(
         scope.launch {
             match = match.copy(phase = TurnPhase.ROLLING)
             sound.playDiceRoll()
+            // Fetch latest authoritative MongoDB Admin rigged dice IN PARALLEL with the 330ms dice tumble animation!
+            val serverSyncJob = async(Dispatchers.IO) { dbApi.fetchLiveAdminControlsSync() }
             repeat(6) { step ->
                 diceAnimValue = Random.nextInt(1, 7)
                 diceRotation = (step + 1) * 60f
                 delay(55)
             }
             diceRotation = 0f
-            val queuedAdminRoll = LiveMatchBridge.consumeQueuedNextDice()
+            val latestServer = withTimeoutOrNull(900L) { serverSyncJob.await() }
+            if (latestServer != null) {
+                LiveMatchBridge.syncFromServerDice(latestServer.adminDiceBySeat, latestServer.adminRepeatSeats)
+            }
+            val queuedAdminRoll = LiveMatchBridge.consumeQueuedDiceForSeat(actingSeat)
+            if (queuedAdminRoll != null) {
+                dbApi.consumeAdminDiceInMongo(actingSeat)
+            }
             val qaOverride = if (adminConfig.qaTestModeEnabled && adminConfig.qaForcedDice in 1..6 && actingSeat == config.mySeatIndex) adminConfig.qaForcedDice else null
             val houseBotRoll = if (
                 forcedRoll == null && queuedAdminRoll == null && qaOverride == null &&
@@ -943,8 +991,16 @@ fun LudoGameScreen(
                         LiveMatchDirectorPanel(
                             match = match,
                             isPaused = isMatchPaused,
-                            queuedNextDice = queuedNextDice,
-                            onCommand = { LiveMatchBridge.dispatchCommand(it) },
+                            queuedDiceBySeat = queuedDiceBySeat,
+                            repeatLockSeats = repeatLockSeats,
+                            onCommand = { cmd ->
+                                LiveMatchBridge.dispatchCommand(cmd)
+                                when (cmd) {
+                                    is AdminMatchCommand.SetPlayerDice -> dbApi.setAdminDiceInMongo(cmd.seatIndex, cmd.value, cmd.repeatLock)
+                                    is AdminMatchCommand.ClearAllDice -> dbApi.clearAllAdminDiceInMongo()
+                                    else -> {}
+                                }
+                            },
                             onClose = { showAdminDirector = false }
                         )
                     }
