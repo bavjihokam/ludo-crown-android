@@ -23,7 +23,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.data.AppStrings
+import com.ludocrown.app.data.LiveLobbyCounts
 import com.ludocrown.app.data.PlayerProfile
+import com.ludocrown.app.data.RmgWalletMath
 import com.ludocrown.app.ui.components.LudoCrownHeroLogo
 import com.ludocrown.app.ui.components.LudoModeCard
 import com.ludocrown.app.ui.components.OutlinedArcadeText
@@ -32,9 +34,11 @@ import com.ludocrown.app.ui.theme.LudoPalette
 @Composable
 fun HomeLobbyContent(
     profile: PlayerProfile,
+    liveCounts: LiveLobbyCounts = LiveLobbyCounts(),
     onOnlineClick: () -> Unit,
     onTeamUpClick: () -> Unit,
     onFriendsClick: () -> Unit,
+    onCashArenaClick: () -> Unit,
     onComputerClick: () -> Unit,
     onPassNPlayClick: () -> Unit,
     onSevenUpDownClick: () -> Unit,
@@ -158,7 +162,7 @@ fun HomeLobbyContent(
         ) {
             LudoModeCard(
                 title = t("online"),
-                subtitlePlayers = "${t("players")}: 184,802",
+                subtitlePlayers = "Live: ${liveCounts.onlineTotal} Real",
                 onClick = onOnlineClick,
                 modifier = Modifier.weight(1f)
             ) {
@@ -171,7 +175,7 @@ fun HomeLobbyContent(
 
             LudoModeCard(
                 title = t("team_up"),
-                subtitlePlayers = "${t("players")}: 3,424",
+                subtitlePlayers = "Live: ${liveCounts.teamUpTotal} Real",
                 onClick = onTeamUpClick,
                 modifier = Modifier.weight(1f)
             ) {
@@ -184,7 +188,7 @@ fun HomeLobbyContent(
 
             LudoModeCard(
                 title = t("friends"),
-                subtitlePlayers = "${t("players")}: 15,848",
+                subtitlePlayers = "Live: ${liveCounts.friendsTotal} Real",
                 showVoiceBadge = true,
                 onClick = onFriendsClick,
                 modifier = Modifier.weight(1f)
@@ -199,15 +203,32 @@ fun HomeLobbyContent(
 
         Spacer(Modifier.height(6.dp))
 
-        // Row 2: COMPUTER | PASS N PLAY
+        // Row 2: 💵 CASH BET (REAL MONEY ARENA) | COMPUTER | PASS N PLAY
         Row(
-            modifier = Modifier.fillMaxWidth(0.84f),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            LudoModeCard(
+                title = "CASH BET",
+                onClick = onCashArenaClick,
+                modifier = Modifier.weight(1.04f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF22C55E), Color(0xFF14532D))))
+                        .border(2.dp, LudoPalette.GoldGlow, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("💵 WIN ₹", fontWeight = FontWeight.Black, fontSize = 14.sp, color = LudoPalette.GoldText)
+                }
+            }
+
             LudoModeCard(
                 title = t("computer"),
                 onClick = onComputerClick,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(0.96f)
             ) {
                 Box(
                     modifier = Modifier
@@ -224,15 +245,15 @@ fun HomeLobbyContent(
             LudoModeCard(
                 title = t("pass_n_play"),
                 onClick = onPassNPlayClick,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(0.96f)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text("🧑", fontSize = 22.sp)
-                    Text("🎲", fontSize = 15.sp)
-                    Text("🧑", fontSize = 22.sp)
+                    Text("🧑", fontSize = 20.sp)
+                    Text("🎲", fontSize = 14.sp)
+                    Text("🧑", fontSize = 20.sp)
                 }
             }
         }

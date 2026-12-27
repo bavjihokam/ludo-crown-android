@@ -211,6 +211,48 @@ class GameRepository(context: Context) {
         it.copy(diamonds = (it.diamonds + amount).coerceAtLeast(0))
     }
 
+    // --- Real Money Gaming (RMG) 3-Bucket INR Wallet Operations ---
+    fun debitCashEntry(entryInr: Double, bonusUsablePercent: Int): CashSplitResult {
+        val split = RmgWalletMath.computeEntrySplit(_profile.value, entryInr, bonusUsablePercent)
+        if (!split.ok) return split
+        updateProfile { cur ->
+            cur.copy(
+                cashBonus = (cur.cashBonus - split.usedBonus).coerceAtLeast(0.0),
+                cashDeposit = (cur.cashDeposit - split.usedDeposit).coerceAtLeast(0.0),
+                cashWinnings = (cur.cashWinnings - split.usedWinnings).coerceAtLeast(0.0)
+            )
+        }
+        return split
+    }
+
+    fun creditCashWinnings(amountInr: Double) = updateProfile {
+        it.copy(cashWinnings = (it.cashWinnings + amountInr).coerceAtLeast(0.0))
+    }
+
+    fun creditCashDeposit(amountInr: Double) = updateProfile {
+        it.copy(cashDeposit = (it.cashDeposit + amountInr).coerceAtLeast(0.0))
+    }
+
+    fun creditCashBonus(amountInr: Double) = updateProfile {
+        it.copy(cashBonus = (it.cashBonus + amountInr).coerceAtLeast(0.0))
+    }
+
+    fun applyServerWallet(
+        cashDeposit: Double,
+        cashWinnings: Double,
+        cashBonus: Double,
+        kycStatus: String,
+        referralCode: String
+    ) = updateProfile { cur ->
+        cur.copy(
+            cashDeposit = cashDeposit.coerceAtLeast(0.0),
+            cashWinnings = cashWinnings.coerceAtLeast(0.0),
+            cashBonus = cashBonus.coerceAtLeast(0.0),
+            kycStatus = kycStatus.ifBlank { cur.kycStatus },
+            referralCode = referralCode.ifBlank { cur.referralCode }
+        )
+    }
+
     fun buyOrEquipItem(category: InventoryCategory, itemId: String, priceCoins: Int): Boolean {
         val p = _profile.value
         val alreadyOwned = itemId in p.ownedItems || priceCoins == 0

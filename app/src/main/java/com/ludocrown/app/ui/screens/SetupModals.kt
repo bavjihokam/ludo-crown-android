@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.ads.LudoAdBannerStrip
 import com.ludocrown.app.data.*
+import com.ludocrown.app.network.CloudDatabaseApi
 import com.ludocrown.app.network.CloudMultiplayerManager
 import com.ludocrown.app.network.LanMultiplayerManager
 import com.ludocrown.app.ui.components.*
@@ -42,8 +43,10 @@ enum class ActiveSetupModal {
 fun ModeSetupOverlay(
     activeModal: ActiveSetupModal,
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig,
     lanManager: LanMultiplayerManager,
     cloudManager: CloudMultiplayerManager,
+    dbApi: CloudDatabaseApi,
     onDismiss: () -> Unit,
     onSelectThemeClick: () -> Unit,
     onShowHistoryClick: () -> Unit,
@@ -80,9 +83,9 @@ fun ModeSetupOverlay(
                 contentAlignment = Alignment.Center
             ) {
                 when (activeModal) {
-                    ActiveSetupModal.ONLINE -> OnlineSetupFlow(profile, cloudManager, onStartMatch)
-                    ActiveSetupModal.TEAM_UP -> TeamUpSetupFlow(profile, onStartMatch)
-                    ActiveSetupModal.FRIENDS -> FriendsSetupFlow(profile, lanManager, cloudManager, onShowHistoryClick, onStartMatch)
+                    ActiveSetupModal.ONLINE -> OnlineSetupFlow(profile, adminConfig, cloudManager, dbApi, onStartMatch)
+                    ActiveSetupModal.TEAM_UP -> TeamUpSetupFlow(profile, adminConfig, cloudManager, dbApi, onStartMatch)
+                    ActiveSetupModal.FRIENDS -> FriendsSetupFlow(profile, adminConfig, lanManager, cloudManager, dbApi, onShowHistoryClick, onStartMatch)
                     ActiveSetupModal.COMPUTER -> ComputerSetupFlow(profile, onSelectThemeClick, onRequestRewardedAdBoost, onStartMatch)
                     ActiveSetupModal.PASS_N_PLAY -> PassNPlaySetupFlow(profile, onSelectThemeClick, onStartMatch)
                     ActiveSetupModal.NONE -> {}
@@ -118,74 +121,134 @@ private fun SelectThemeStrip(label: String, onClick: () -> Unit) {
 }
 
 /**
- * ONLINE MULTIPLAYER SETUP:
- * - ALL 5 Ludo King Online Variants: Classic | Popular (Re-Roll & Shield) | Rush | Quick | Mask Mode!
- * - 2 Players vs 4 Players + 4P 2-Winners Split (65% / 35%)!
- * - Real Cloud Queue Connection + Auto-Fill Smart Opponents!
+ * 100% REAL ONLINE MULTIPLAYER SETUP (MongoDB + MQTT Matchmaking — ZERO Fake Bots!)
  */
 @Composable
 private fun OnlineSetupFlow(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig,
     cloudManager: CloudMultiplayerManager,
+    dbApi: CloudDatabaseApi,
     onStartMatch: (GameLaunchConfig) -> Unit
 ) {
+    val context = LocalContext.current
     val cloudState by cloudManager.state.collectAsState()
+    val playerId = profile.linkedEmail.ifBlank { profile.name }
     var variant by remember { mutableStateOf(LudoRuleVariant.CLASSIC) }
-    var playerCount by remember { mutableIntStateOf(4) }
+    var playerCount by remember { mutableIntStateOf(2) }
     var twoWinnersSplit by remember { mutableStateOf(false) }
     var selectedColor by remember { mutableStateOf(LudoColor.BLUE) }
     val stakes = listOf(100, 500, 2000, 5000, 10000, 50000)
     var stakeIdx by remember { mutableIntStateOf(0) }
-    var matchmaking by remember { mutableStateOf(false) }
+
+    var activeRoom by remember { mutableStateOf<ActiveRoomInfo?>(null) }
+    var mySeatIndex by remember { mutableIntStateOf(0) }
+    var waitSeconds by remember { mutableIntStateOf(0) }
+    var statusErr by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) { cloudManager.ensureConnected() }
 
-    if (matchmaking) {
-        LaunchedEffect(Unit) {
-            val queueCode = "Q_${variant.name}_${playerCount}_${stakes[stakeIdx]}"
-            cloudManager.joinRoomChannel(queueCode, profile.name)
-            delay(2200)
-            val isMask = variant == LudoRuleVariant.MASK
-            val botNames = if (isMask) listOf("🎭 Masked King 1", "🎭 Masked King 2", "🎭 Masked King 3")
-            else listOf("Rohan_Pro", "Priya_King", "Vikram99", "Kabir_X", "Neha_Star").shuffled()
-            val allColors = listOf(LudoColor.BLUE, LudoColor.RED, LudoColor.GREEN, LudoColor.YELLOW)
-            val ordered = listOf(selectedColor) + allColors.filter { it != selectedColor }
-            val seats = (0 until playerCount).map { idx ->
-                PlayerSeatConfig(
-                    color = ordered[idx],
-                    name = if (idx == 0) profile.name else botNames[(idx - 1) % botNames.size],
-                    isBot = idx != 0,
-                    avatarIndex = (idx + 1) % GameCatalog.avatars.size
+    // Real Waiting Room Poller (Polls MongoDB every 2s + MQTT live room events!)
+    if (activeRoom != null) {
+        val room = activeRoom!!
+        LaunchedEffect(room.roomCode) {
+            cloudManager.joinRoomChannel(room.roomCode, profile.name)
+            waitSeconds = 0
+            while (activeRoom != null) {
+                delay(2000)
+                waitSeconds += 2
+                dbApi.pollRoomByCode(room.roomCode) { updated ->
+                    if (updated != null) {
+                        activeRoom = updated
+                        if (updated.status == "PLAYING" && updated.players.size >= 2) {
+                            onStartMatch(updated.toGameLaunchConfig(playerId, mySeatIndex))
+                        }
+                    }
+                }
+            }
+        }
+        RoyalModalPanel(title = "🌐 REAL MATCHMAKING LOBBY", ribbonRed = true) {
+            CircularProgressIndicator(color = LudoPalette.GoldText, modifier = Modifier.size(40.dp))
+            Spacer(Modifier.height(8.dp))
+            Text("Room Code: ${room.roomCode}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 15.sp)
+            Text(
+                "Waiting for Real Players (${room.players.size} / ${room.maxPlayers}) • ${waitSeconds}s",
+                color = Color(0xFF4ADE80),
+                fontWeight = FontWeight.Black,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            room.players.forEach { p ->
+                Text("🟢 Seat ${p.seatIndex + 1}: ${p.name} (${p.colorName})", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "100% Real Humans Only — Zero fake bots! Open Ludo Crown on a 2nd phone and tap Play Online (same stake) OR Join Room ${room.roomCode} in Friends.",
+                color = Color(0xFFBFDBFE),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(10.dp))
+            RoyalGreenPillButton(
+                text = "📲 INVITE FRIEND (CODE ${room.roomCode})",
+                onClick = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "Join my REAL Ludo Crown Online Match! 🎲\nRoom Code: ${room.roomCode}\nOpen Ludo Crown → Friends → Join → ${room.roomCode}")
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Invite Real Opponent"))
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            // Optional explicit bot-fill ONLY if Super Admin explicitly enabled allowOnlineBotFill!
+            if (adminConfig.allowOnlineBotFill && waitSeconds >= adminConfig.botFillWaitSeconds) {
+                Spacer(Modifier.height(8.dp))
+                RoyalBluePillButton(
+                    text = "🤖 Start with AI Bot (Admin Enabled)",
+                    onClick = {
+                        dbApi.leaveRoom(room.roomCode, playerId)
+                        val allColors = listOf(LudoColor.BLUE, LudoColor.RED, LudoColor.GREEN, LudoColor.YELLOW)
+                        val ordered = listOf(selectedColor) + allColors.filter { it != selectedColor }
+                        val entry = stakes[stakeIdx].coerceAtMost(profile.coins)
+                        val seats = (0 until playerCount).map { idx ->
+                            PlayerSeatConfig(ordered[idx], if (idx == 0) profile.name else "AI Bot $idx", isBot = idx != 0)
+                        }
+                        activeRoom = null
+                        onStartMatch(
+                            GameLaunchConfig(
+                                matchType = MatchType.ONLINE,
+                                variant = variant,
+                                seats = seats,
+                                entryFee = entry,
+                                prizePool = entry * playerCount,
+                                twoWinnersSplit = playerCount == 4 && twoWinnersSplit,
+                                mySeatIndex = 0,
+                                isRemoteMultiplayer = false
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
-            val entry = stakes[stakeIdx].coerceAtMost(profile.coins)
-            onStartMatch(
-                GameLaunchConfig(
-                    matchType = MatchType.ONLINE,
-                    variant = variant,
-                    boardShape = BoardShape.FOUR_PLAYER,
-                    seats = seats,
-                    entryFee = entry,
-                    prizePool = entry * playerCount,
-                    twoWinnersSplit = playerCount == 4 && twoWinnersSplit
-                )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "✖ Cancel & Leave Queue",
+                color = Color(0xFFFCA5A5),
+                fontWeight = FontWeight.Black,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable {
+                    dbApi.leaveRoom(room.roomCode, playerId)
+                    activeRoom = null
+                }
             )
-        }
-        RoyalModalPanel(title = "GLOBAL MATCHMAKING...", ribbonRed = true) {
-            CircularProgressIndicator(color = LudoPalette.GoldText, modifier = Modifier.size(48.dp))
-            Spacer(Modifier.height(12.dp))
-            Text(cloudState.statusText, color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            Text("Matching $playerCount-Player ${variant.label} table...", color = Color.White, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text("Prize Pool: ${formatCoins(stakes[stakeIdx] * playerCount)} 🪙", color = LudoPalette.GoldText, fontWeight = FontWeight.ExtraBold)
         }
         return
     }
 
-    RoyalModalPanel(title = "PLAY ONLINE") {
+    RoyalModalPanel(title = "PLAY ONLINE (100% REAL)") {
         Column(modifier = Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(cloudState.statusText, color = if (cloudState.connected) Color(0xFF4ADE80) else Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.Black)
+            if (statusErr.isNotEmpty()) Text(statusErr, color = Color(0xFFFCA5A5), fontSize = 11.sp)
             Spacer(Modifier.height(6.dp))
 
             // 5 Ludo King Online Modes Scroll Strip
@@ -219,7 +282,6 @@ private fun OnlineSetupFlow(
                 }
             }
 
-            // 4P 1-Winner vs 2-Winners Split Toggle!
             if (playerCount == 4) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -232,9 +294,7 @@ private fun OnlineSetupFlow(
                             .clickable { twoWinnersSplit = false }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Text("🥇 1 Winner (100%)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
-                    }
+                    ) { Text("🥇 1 Winner (100%)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black) }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -244,9 +304,7 @@ private fun OnlineSetupFlow(
                             .clickable { twoWinnersSplit = true }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Text("🥇🥈 2 Winners (65/35)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
-                    }
+                    ) { Text("🥇🥈 2 Winners (65/35)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black) }
                 }
             }
 
@@ -264,7 +322,31 @@ private fun OnlineSetupFlow(
             )
 
             Spacer(Modifier.height(14.dp))
-            RoyalBluePillButton("Play Now", { matchmaking = true }, modifier = Modifier.fillMaxWidth(0.75f))
+            RoyalBluePillButton("🔍 Find Real Opponent", {
+                val entry = stakes[stakeIdx].coerceAtMost(profile.coins)
+                dbApi.matchmakeRoom(
+                    mode = "ONLINE",
+                    variant = variant.name,
+                    maxPlayers = playerCount,
+                    playerId = playerId,
+                    playerName = profile.name,
+                    preferredColor = selectedColor.name,
+                    entryFee = entry,
+                    prizePool = entry * playerCount,
+                    twoWinnersSplit = playerCount == 4 && twoWinnersSplit
+                ) { ok, room, seatIdx, err ->
+                    if (ok && room != null) {
+                        mySeatIndex = seatIdx
+                        if (room.status == "PLAYING" && room.players.size >= 2) {
+                            onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+                        } else {
+                            activeRoom = room
+                        }
+                    } else {
+                        statusErr = err
+                    }
+                }
+            }, modifier = Modifier.fillMaxWidth(0.82f))
         }
     }
 }
@@ -272,15 +354,60 @@ private fun OnlineSetupFlow(
 @Composable
 private fun TeamUpSetupFlow(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig,
+    cloudManager: CloudMultiplayerManager,
+    dbApi: CloudDatabaseApi,
     onStartMatch: (GameLaunchConfig) -> Unit
 ) {
+    val playerId = profile.linkedEmail.ifBlank { profile.name }
     val stakes = listOf(200, 500, 2000, 5000)
     var stakeIdx by remember { mutableIntStateOf(0) }
     var variant by remember { mutableStateOf(LudoRuleVariant.CLASSIC) }
+    var activeRoom by remember { mutableStateOf<ActiveRoomInfo?>(null) }
+    var mySeatIndex by remember { mutableIntStateOf(0) }
 
-    RoyalModalPanel(title = "TEAM UP (2 vs 2)") {
+    if (activeRoom != null) {
+        val room = activeRoom!!
+        LaunchedEffect(room.roomCode) {
+            cloudManager.joinRoomChannel(room.roomCode, profile.name)
+            while (activeRoom != null) {
+                delay(2000)
+                dbApi.pollRoomByCode(room.roomCode) { updated ->
+                    if (updated != null) {
+                        activeRoom = updated
+                        if (updated.status == "PLAYING" && updated.players.size >= 4) {
+                            onStartMatch(updated.toGameLaunchConfig(playerId, mySeatIndex))
+                        }
+                    }
+                }
+            }
+        }
+        RoyalModalPanel(title = "⚔️ 2v2 TEAM UP LOBBY", ribbonRed = true) {
+            CircularProgressIndicator(color = LudoPalette.GoldText, modifier = Modifier.size(38.dp))
+            Spacer(Modifier.height(8.dp))
+            Text("Room ${room.roomCode} • ${room.players.size}/4 Real Players", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 13.sp)
+            room.players.forEach { p ->
+                Text("🟢 ${p.name} — Team ${if (p.teamId == 0) "A" else "B"} (${p.colorName})", color = Color.White, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Waiting for 4 real players (Zero fake bots). Friends can also join Room ${room.roomCode} directly!",
+                color = Color(0xFFBFDBFE),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(10.dp))
+            RoyalBluePillButton("✖ Cancel Lobby", {
+                dbApi.leaveRoom(room.roomCode, playerId)
+                activeRoom = null
+            }, modifier = Modifier.fillMaxWidth(0.7f))
+        }
+        return
+    }
+
+    RoyalModalPanel(title = "TEAM UP (2 vs 2 REAL)") {
         Text(
-            "Team A (Blue + Green) vs Team B (Red + Yellow).\nTeammates protect each other & win together!",
+            "Team A (Blue + Green) vs Team B (Red + Yellow).\nReal 4-player online squad match — zero fake bots!",
             color = Color(0xFFBFDBFE),
             fontSize = 12.sp,
             textAlign = TextAlign.Center
@@ -301,58 +428,160 @@ private fun TeamUpSetupFlow(
         )
         Spacer(Modifier.height(16.dp))
         RoyalBluePillButton(
-            text = "Start 2v2 Match",
+            text = "🔍 Find Real 2v2 Match",
             onClick = {
                 val entry = stakes[stakeIdx].coerceAtMost(profile.coins)
-                val seats = listOf(
-                    PlayerSeatConfig(LudoColor.BLUE, profile.name, isBot = false, teamId = 0),
-                    PlayerSeatConfig(LudoColor.RED, "Rival_Dev", isBot = true, teamId = 1),
-                    PlayerSeatConfig(LudoColor.GREEN, "Partner_Aarav", isBot = true, teamId = 0),
-                    PlayerSeatConfig(LudoColor.YELLOW, "Rival_Simran", isBot = true, teamId = 1)
-                )
-                onStartMatch(
-                    GameLaunchConfig(
-                        matchType = MatchType.TEAM_UP,
-                        variant = variant,
-                        boardShape = BoardShape.FOUR_PLAYER,
-                        seats = seats,
-                        isTeamUp = true,
-                        entryFee = entry,
-                        prizePool = entry * 4
-                    )
-                )
+                dbApi.matchmakeRoom(
+                    mode = "TEAM_UP",
+                    variant = variant.name,
+                    maxPlayers = 4,
+                    playerId = playerId,
+                    playerName = profile.name,
+                    preferredColor = "BLUE",
+                    isTeamUp = true,
+                    entryFee = entry,
+                    prizePool = entry * 4
+                ) { ok, room, seatIdx, _ ->
+                    if (ok && room != null) {
+                        mySeatIndex = seatIdx
+                        if (room.status == "PLAYING") onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+                        else activeRoom = room
+                    }
+                }
             },
-            modifier = Modifier.fillMaxWidth(0.78f)
+            modifier = Modifier.fillMaxWidth(0.82f)
         )
     }
 }
 
 /**
- * PLAY WITH FRIENDS — Real Global 4G/5G Cloud Sync + LAN Wi-Fi Sync + 2P/3P/4P/TeamUp/5P/6P!
+ * PLAY WITH FRIENDS — 100% Real Global 4G/5G Cloud & MongoDB Room Lobby (ZERO Fallback Bots!)
  */
 @Composable
 private fun FriendsSetupFlow(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig,
     lanManager: LanMultiplayerManager,
     cloudManager: CloudMultiplayerManager,
+    dbApi: CloudDatabaseApi,
     onShowHistoryClick: () -> Unit,
     onStartMatch: (GameLaunchConfig) -> Unit
 ) {
     val context = LocalContext.current
     val netState by lanManager.state.collectAsState()
     val cloudState by cloudManager.state.collectAsState()
+    val playerId = profile.linkedEmail.ifBlank { profile.name }
 
     var modeIdx by remember { mutableIntStateOf(0) } // 0=2P/3P/4P, 1=TeamUp, 2=5P, 3=6P
     var isCreateTab by remember { mutableStateOf(true) }
     var voiceChat by remember { mutableStateOf(true) }
     val stakes = listOf(0, 100, 500, 1000, 2500)
     var stakeIdx by remember { mutableIntStateOf(1) }
-    var step by remember { mutableIntStateOf(1) }
-    var roomCode by remember { mutableStateOf(lanManager.generateRoomCode()) }
+    var activeRoom by remember { mutableStateOf<ActiveRoomInfo?>(null) }
+    var isHost by remember { mutableStateOf(true) }
+    var mySeatIndex by remember { mutableIntStateOf(0) }
     var joinCodeInput by remember { mutableStateOf("") }
     var joinFeedback by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) { cloudManager.ensureConnected() }
+
+    // Live Lobby Polling + MQTT START Listener when inside a Real Private Room!
+    if (activeRoom != null) {
+        val room = activeRoom!!
+        LaunchedEffect(room.roomCode) {
+            cloudManager.joinRoomChannel(room.roomCode, profile.name)
+            cloudManager.onRoomEvent = { _, payload ->
+                if (payload.startsWith("ROOM_START|")) {
+                    dbApi.pollRoomByCode(room.roomCode) { latest ->
+                        val target = latest ?: activeRoom
+                        if (target != null && target.players.size >= 2) {
+                            onStartMatch(target.toGameLaunchConfig(playerId, mySeatIndex))
+                        }
+                    }
+                }
+            }
+            while (activeRoom != null) {
+                delay(2000)
+                dbApi.pollRoomByCode(room.roomCode) { updated ->
+                    if (updated != null) {
+                        activeRoom = updated
+                        if (updated.status == "PLAYING" && updated.players.size >= 2) {
+                            onStartMatch(updated.toGameLaunchConfig(playerId, mySeatIndex))
+                        }
+                    }
+                }
+            }
+        }
+        val canHostStart = room.players.size >= 2
+        RoyalModalPanel(title = "ROOM CODE: ${room.roomCode}", ribbonRed = true) {
+            Text(
+                "🌐 100% Real 4G/5G Private Room (Zero Bots!)\nJoined Players (${room.players.size}/${room.maxPlayers}):",
+                color = Color(0xFFBFDBFE),
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            room.players.forEach { p ->
+                Text(
+                    "🟢 Seat ${p.seatIndex + 1}: ${p.name} (${p.colorName})${if (p.playerId == room.hostPlayerId) " 👑" else ""}",
+                    color = Color(0xFF4ADE80),
+                    fontWeight = FontWeight.Black,
+                    fontSize = 12.sp
+                )
+            }
+            if (!canHostStart) {
+                Spacer(Modifier.height(6.dp))
+                Text("⏳ Waiting for at least 1 real friend to join...", color = LudoPalette.GoldText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(10.dp))
+            RoyalGreenPillButton(
+                text = "📲 SHARE CODE ON WHATSAPP",
+                onClick = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(
+                            Intent.EXTRA_TEXT,
+                            "Join my REAL Ludo Crown Room! 🎲👑\nRoom Code: ${room.roomCode}\nOpen Ludo Crown → Friends → Join → Enter ${room.roomCode}"
+                        )
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share Room Code"))
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            if (isHost) {
+                RoyalBluePillButton(
+                    text = if (canHostStart) "🚀 START REAL MATCH (${room.players.size}P)" else "⏳ WAITING FOR FRIEND...",
+                    enabled = canHostStart,
+                    onClick = {
+                        dbApi.startPrivateRoom(room.roomCode) { ok, started, err ->
+                            if (ok && started != null) {
+                                cloudManager.sendRoomAction(room.roomCode, "ROOM_START", "GO")
+                                onStartMatch(started.toGameLaunchConfig(playerId, mySeatIndex))
+                            } else {
+                                joinFeedback = err
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Text("⏳ Waiting for Host to tap Start Match...", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "✖ Leave Room",
+                color = Color(0xFFFCA5A5),
+                fontWeight = FontWeight.Black,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable {
+                    dbApi.leaveRoom(room.roomCode, playerId)
+                    activeRoom = null
+                }
+            )
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -379,222 +608,160 @@ private fun FriendsSetupFlow(
         }
         Spacer(Modifier.height(8.dp))
 
-        if (step == 1) {
-            RoyalModalPanel(title = "SELECT PLAYERS") {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        Triple(0, "2P/3P/4P", "⊞"),
-                        Triple(1, "Team Up", "⚔️"),
-                        Triple(2, "5P", "⬠"),
-                        Triple(3, "6P", "⬡")
-                    ).forEach { (idx, label, icon) ->
-                        val sel = modeIdx == idx
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) Color(0xFF1D4ED8) else Color(0xFF0A1D4D))
-                                .border(2.dp, if (sel) LudoPalette.GoldBorder else Color(0xFF334155), RoundedCornerShape(10.dp))
-                                .clickable { modeIdx = idx }
-                                .padding(vertical = 8.dp)
-                        ) {
-                            Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                            Text(icon, fontSize = 24.sp, color = if (sel) LudoPalette.GoldText else Color(0xFF93C5FD))
-                            if (sel) Text("✓", color = LudoPalette.GoldText, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(modifier = Modifier.fillMaxWidth(0.86f)) {
-                listOf(true to "Create", false to "Join").forEach { (isCreate, label) ->
-                    val sel = isCreateTab == isCreate
-                    Box(
+        RoyalModalPanel(title = "SELECT PLAYERS") {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    Triple(0, "2P/3P/4P", "⊞"),
+                    Triple(1, "Team Up", "⚔️"),
+                    Triple(2, "5P", "⬠"),
+                    Triple(3, "6P", "⬡")
+                ).forEach { (idx, label, icon) ->
+                    val sel = modeIdx == idx
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                            .background(if (sel) LudoPalette.ModalBgTop else Color(0xFF0A1F4D))
-                            .border(2.dp, if (sel) LudoPalette.GoldBorder else Color(0xFF334155), RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                            .clickable { isCreateTab = isCreate }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) Color(0xFF1D4ED8) else Color(0xFF0A1D4D))
+                            .border(2.dp, if (sel) LudoPalette.GoldBorder else Color(0xFF334155), RoundedCornerShape(10.dp))
+                            .clickable { modeIdx = idx }
+                            .padding(vertical = 8.dp)
                     ) {
-                        Text(label, color = if (sel) LudoPalette.GoldText else Color(0xFF94A3B8), fontWeight = FontWeight.Black, fontSize = 15.sp)
+                        Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        Text(icon, fontSize = 24.sp, color = if (sel) LudoPalette.GoldText else Color(0xFF93C5FD))
+                        if (sel) Text("✓", color = LudoPalette.GoldText, fontSize = 12.sp, fontWeight = FontWeight.Black)
                     }
                 }
             }
+        }
 
-            RoyalModalPanel(title = if (isCreateTab) "SELECT LOBBY" else "JOIN CLOUD ROOM") {
-                Text(cloudState.statusText, color = Color(0xFF4ADE80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                if (isCreateTab) {
-                    Row(
+        Spacer(Modifier.height(10.dp))
+
+        Row(modifier = Modifier.fillMaxWidth(0.86f)) {
+            listOf(true to "Create", false to "Join").forEach { (isCreate, label) ->
+                val sel = isCreateTab == isCreate
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                        .background(if (sel) LudoPalette.ModalBgTop else Color(0xFF0A1F4D))
+                        .border(2.dp, if (sel) LudoPalette.GoldBorder else Color(0xFF334155), RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                        .clickable { isCreateTab = isCreate; joinFeedback = "" }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, color = if (sel) LudoPalette.GoldText else Color(0xFF94A3B8), fontWeight = FontWeight.Black, fontSize = 15.sp)
+                }
+            }
+        }
+
+        RoyalModalPanel(title = if (isCreateTab) "CREATE REAL ROOM" else "JOIN REAL ROOM") {
+            Text(cloudState.statusText, color = Color(0xFF4ADE80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            if (isCreateTab) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(if (voiceChat) Color(0xFF1D4ED8) else Color(0xFF09183D))
+                        .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(24.dp))
+                        .clickable { voiceChat = !voiceChat }
+                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(if (voiceChat) Color(0xFF1D4ED8) else Color(0xFF09183D))
-                            .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(24.dp))
-                            .clickable { voiceChat = !voiceChat }
-                            .padding(horizontal = 16.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(if (voiceChat) Color(0xFF22C55E) else Color(0xFF475569))
-                                .border(1.5.dp, Color.White, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (voiceChat) Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Text("Voice Chat", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFF93C5FD), modifier = Modifier.size(18.dp))
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    EntryFeeStepper(
-                        stake = stakes[stakeIdx],
-                        prize = stakes[stakeIdx] * (if (modeIdx == 2) 5 else if (modeIdx == 3) 6 else 4),
-                        canMinus = stakeIdx > 0,
-                        canPlus = stakeIdx < stakes.lastIndex,
-                        onMinus = { if (stakeIdx > 0) stakeIdx-- },
-                        onPlus = { if (stakeIdx < stakes.lastIndex) stakeIdx++ }
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-                    RoyalBluePillButton(
-                        text = "Next",
-                        onClick = {
-                            roomCode = lanManager.generateRoomCode()
-                            lanManager.hostRoom(roomCode, profile.name)
-                            cloudManager.joinRoomChannel(roomCode, profile.name)
-                            step = 2
-                        },
-                        modifier = Modifier.fillMaxWidth(0.65f)
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = joinCodeInput,
-                        onValueChange = { joinCodeInput = it.filter { ch -> ch.isDigit() }.take(8) },
-                        label = { Text("Enter 8-Digit Global Room Code") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (joinFeedback.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(joinFeedback, color = LudoPalette.GoldText, fontSize = 12.sp)
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    RoyalGreenPillButton(
-                        text = "🌐 JOIN GLOBAL ROOM",
-                        onClick = {
-                            if (joinCodeInput.length >= 4) {
-                                cloudManager.joinRoomChannel(joinCodeInput, profile.name)
-                                launchFriendsMatch(modeIdx, profile, stakes[stakeIdx], voiceChat, joinCodeInput, cloudState.remotePeers, onStartMatch)
-                            } else {
-                                joinFeedback = "Enter a valid 4–8 digit Room Code"
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(0.8f)
-                    )
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (voiceChat) Color(0xFF22C55E) else Color(0xFF475569))
+                            .border(1.5.dp, Color.White, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) { if (voiceChat) Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black) }
+                    Spacer(Modifier.width(10.dp))
+                    Text("Voice Chat", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFF93C5FD), modifier = Modifier.size(18.dp))
                 }
-            }
-        } else {
-            val allPeers = (cloudState.remotePeers + netState.connectedPeers + profile.name).distinct()
-            RoyalModalPanel(title = "ROOM CODE: $roomCode", ribbonRed = true) {
-                Text(
-                    "🌐 Works over 4G/5G Internet AND Wi-Fi (${netState.localIp})!\nShare Room Code with friends to join live:",
-                    color = Color(0xFFBFDBFE),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center
+
+                Spacer(Modifier.height(10.dp))
+                val maxP = if (modeIdx == 2) 5 else if (modeIdx == 3) 6 else 4
+                EntryFeeStepper(
+                    stake = stakes[stakeIdx],
+                    prize = stakes[stakeIdx] * maxP,
+                    canMinus = stakeIdx > 0,
+                    canPlus = stakeIdx < stakes.lastIndex,
+                    onMinus = { if (stakeIdx > 0) stakeIdx-- },
+                    onPlus = { if (stakeIdx < stakes.lastIndex) stakeIdx++ }
                 )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Players in Room (${allPeers.size}): ${allPeers.joinToString(", ")}",
-                    color = Color(0xFF4ADE80),
-                    fontWeight = FontWeight.Black,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center
-                )
+
                 Spacer(Modifier.height(12.dp))
-                RoyalGreenPillButton(
-                    text = "📲 SHARE ON WHATSAPP",
+                RoyalBluePillButton(
+                    text = "Create Real Room",
                     onClick = {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(
-                                Intent.EXTRA_TEXT,
-                                "Join my Ludo Crown Global Private Room! 🎲👑\nRoom Code: $roomCode\nOpen Ludo Crown → Friends → Join → Enter $roomCode"
-                            )
+                        val code = lanManager.generateRoomCode()
+                        val shape = when (modeIdx) { 2 -> "FIVE_PLAYER"; 3 -> "SIX_PLAYER"; else -> "FOUR_PLAYER" }
+                        lanManager.hostRoom(code, profile.name)
+                        dbApi.createPrivateRoom(
+                            roomCode = code,
+                            playerId = playerId,
+                            playerName = profile.name,
+                            maxPlayers = maxP,
+                            boardShape = shape,
+                            isTeamUp = modeIdx == 1,
+                            entryFee = stakes[stakeIdx].coerceAtMost(profile.coins),
+                            prizePool = stakes[stakeIdx] * maxP,
+                            voiceChatEnabled = voiceChat
+                        ) { ok, room, err ->
+                            if (ok && room != null) {
+                                isHost = true
+                                mySeatIndex = 0
+                                activeRoom = room
+                            } else {
+                                joinFeedback = err
+                            }
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Room Code"))
                     },
+                    modifier = Modifier.fillMaxWidth(0.75f)
+                )
+            } else {
+                OutlinedTextField(
+                    value = joinCodeInput,
+                    onValueChange = { joinCodeInput = it.filter { ch -> ch.isLetterOrDigit() }.uppercase().take(10) },
+                    label = { Text("Enter Room Code (e.g. ONL123456 or 8-Digit)") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(10.dp))
-                RoyalBluePillButton(
-                    text = "Start Match Now",
+                if (joinFeedback.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(joinFeedback, color = Color(0xFFFCA5A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(12.dp))
+                RoyalGreenPillButton(
+                    text = "🌐 JOIN REAL ROOM",
                     onClick = {
-                        cloudManager.sendRoomAction(roomCode, "START", "$modeIdx")
-                        launchFriendsMatch(modeIdx, profile, stakes[stakeIdx], voiceChat, roomCode, allPeers, onStartMatch)
+                        if (joinCodeInput.length >= 4) {
+                            joinFeedback = "Joining room..."
+                            dbApi.joinPrivateRoom(joinCodeInput, playerId, profile.name) { ok, room, seatIdx, err ->
+                                if (ok && room != null) {
+                                    isHost = false
+                                    mySeatIndex = seatIdx
+                                    if (room.status == "PLAYING") {
+                                        onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+                                    } else {
+                                        activeRoom = room
+                                    }
+                                } else {
+                                    joinFeedback = err
+                                }
+                            }
+                        } else {
+                            joinFeedback = "Enter a valid Room Code"
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(0.8f)
                 )
             }
         }
     }
-}
-
-private fun launchFriendsMatch(
-    modeIdx: Int,
-    profile: PlayerProfile,
-    stake: Int,
-    voice: Boolean,
-    code: String,
-    joinedPeers: List<String>,
-    onStartMatch: (GameLaunchConfig) -> Unit
-) {
-    val (shape, count, isTeamUp) = when (modeIdx) {
-        1 -> Triple(BoardShape.FOUR_PLAYER, 4, true)
-        2 -> Triple(BoardShape.FIVE_PLAYER, 5, false)
-        3 -> Triple(BoardShape.SIX_PLAYER, 6, false)
-        else -> Triple(BoardShape.FOUR_PLAYER, 4, false)
-    }
-    val colors = LudoColor.entries.take(count)
-    val fallbackNames = listOf("Aarav", "Priya", "Vikram", "Kabir", "Meera")
-    val remoteOthers = joinedPeers.filter { it != profile.name }
-    val seats = (0 until count).map { i ->
-        val name = when {
-            i == 0 -> profile.name
-            i - 1 < remoteOthers.size -> remoteOthers[i - 1]
-            else -> fallbackNames[(i - 1) % fallbackNames.size]
-        }
-        PlayerSeatConfig(
-            color = colors[i],
-            name = name,
-            isBot = i != 0 && (i - 1) >= remoteOthers.size,
-            teamId = if (isTeamUp) i % 2 else -1,
-            avatarIndex = i % GameCatalog.avatars.size
-        )
-    }
-    onStartMatch(
-        GameLaunchConfig(
-            matchType = MatchType.FRIENDS,
-            variant = LudoRuleVariant.CLASSIC,
-            boardShape = shape,
-            seats = seats,
-            isTeamUp = isTeamUp,
-            entryFee = stake.coerceAtMost(profile.coins),
-            prizePool = stake * count,
-            voiceChatEnabled = voice,
-            roomCode = code
-        )
-    )
 }
 
 @Composable
@@ -837,7 +1004,9 @@ private fun PassNPlaySetupFlow(
                                 variant = variant,
                                 boardShape = shape,
                                 seats = seats,
-                                isTeamUp = modeChoice == 1
+                                isTeamUp = modeChoice == 1,
+                                mySeatIndex = -1,
+                                isRemoteMultiplayer = false
                             )
                         )
                     },

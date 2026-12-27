@@ -1,5 +1,7 @@
 package com.ludocrown.app.network
 
+import com.google.gson.Gson
+import com.ludocrown.app.data.LiveMatchSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,11 +41,13 @@ data class CloudNetState(
     val activeRoomTopic: String? = null,
     val remotePeers: List<String> = emptyList(),
     val liveLeaderboard: List<LiveLeaderboardEntry> = emptyList(),
+    val liveSpectateMatches: Map<String, LiveMatchSnapshot> = emptyMap(),
     val statusText: String = "Connecting to Cloud..."
 )
 
 class CloudMultiplayerManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val gson = Gson()
     private val client = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -62,6 +66,7 @@ class CloudMultiplayerManager {
     var onRemoteAdminConfigReceived: ((configJson: String) -> Unit)? = null
     var onRemoteAdminGrantReceived: ((coins: Int, diamonds: Int, note: String) -> Unit)? = null
     var onRemoteMatchDirectorCmd: ((cmd: String, args: String) -> Unit)? = null
+    var onRemoteCashSyncReceived: ((playerId: String, message: String) -> Unit)? = null
 
     fun ensureConnected() {
         if (_state.value.connected && ws != null) return
@@ -90,6 +95,8 @@ class CloudMultiplayerManager {
                         pendingTopics.add("ludocrown/v4/admin/config")
                         pendingTopics.add("ludocrown/v4/admin/grant")
                         pendingTopics.add("ludocrown/v4/match/admin_cmd")
+                        pendingTopics.add("ludocrown/v5/rmg/update")
+                        pendingTopics.add("ludocrown/v5/spectate/matches")
                         pendingTopics.toList().forEach { t ->
                             webSocket.send(buildMqttSubscribe(packetId++, t).toByteString())
                         }
@@ -169,6 +176,24 @@ class CloudMultiplayerManager {
                 onRemoteMatchDirectorCmd?.invoke(data.substring(0, sep), data.substring(sep + 1))
             }
             return
+        } else if (cmd == "CASH_SYNC") {
+            val cols = data.split("|", limit = 2)
+            if (cols.size >= 2) {
+                onRemoteCashSyncReceived?.invoke(cols[0], cols[1])
+            }
+            return
+        } else if (cmd == "SPECTATE_STATE") {
+            try {
+                val snap = gson.fromJson(data, LiveMatchSnapshot::class.java)
+                if (snap != null) {
+                    val key = snap.roomCode.ifBlank { "LIVE_ROOM" }
+                    val cur = _state.value.liveSpectateMatches
+                    val next = if (snap.active) cur + (key to snap) else cur - key
+                    _state.value = _state.value.copy(liveSpectateMatches = next)
+                }
+            } catch (_: Exception) {
+            }
+            return
         }
         onRoomEvent?.invoke(topic, "$cmd|$data")
     }
@@ -176,11 +201,17 @@ class CloudMultiplayerManager {
     fun publishLiveMatchSnapshot(snapshotJson: String) {
         if (!_state.value.connected) return
         publishToTopic("ludocrown/v4/match/live_state", "MATCH_STATE", snapshotJson)
+        publishToTopic("ludocrown/v5/spectate/matches", "SPECTATE_STATE", snapshotJson)
     }
 
     fun publishAdminConfig(configJson: String) {
         ensureConnected()
         publishToTopic("ludocrown/v4/admin/config", "ADMIN_CFG", configJson)
+    }
+
+    fun publishCashSyncPush(playerId: String, message: String) {
+        ensureConnected()
+        publishToTopic("ludocrown/v5/rmg/update", "CASH_SYNC", "$playerId|$message")
     }
 
     fun publishAdminTelemetry(playerName: String, coins: Int, diamonds: Int, wins: Int, level: Int, version: String) {

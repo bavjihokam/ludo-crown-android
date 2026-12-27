@@ -42,6 +42,7 @@ import com.ludocrown.app.data.DiceSkin
 import com.ludocrown.app.data.GameCatalog
 import com.ludocrown.app.data.LudoColor
 import com.ludocrown.app.data.PlayerProfile
+import com.ludocrown.app.data.RmgWalletMath
 import com.ludocrown.app.ui.theme.LudoPalette
 import java.text.NumberFormat
 import java.util.Locale
@@ -165,6 +166,7 @@ fun RoyalTopBar(
     onProfileClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onMailClick: () -> Unit,
+    onCashWalletClick: () -> Unit,
     onDiamondsClick: () -> Unit,
     onCoinsClick: () -> Unit,
     onCartClick: () -> Unit
@@ -255,20 +257,20 @@ fun RoyalTopBar(
             // Settings Gear
             IconButton(
                 onClick = onSettingsClick,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(32.dp)
             ) {
                 Icon(
                     Icons.Default.Settings,
                     contentDescription = "Settings",
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(23.dp)
                 )
             }
 
             // Inbox Mail with unread badge
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(30.dp)
                     .clickable(onClick = onMailClick),
                 contentAlignment = Alignment.Center
             ) {
@@ -276,12 +278,12 @@ fun RoyalTopBar(
                     Icons.Default.Email,
                     contentDescription = "Mail",
                     tint = LudoPalette.GoldBorder,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(22.dp)
                 )
                 if (profile.unreadMailCount > 0) {
                     Box(
                         modifier = Modifier
-                            .size(14.dp)
+                            .size(13.dp)
                             .align(Alignment.TopEnd)
                             .offset(x = (-1).dp, y = 2.dp)
                             .clip(CircleShape)
@@ -289,10 +291,55 @@ fun RoyalTopBar(
                             .border(1.dp, Color.White, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("!", fontSize = 9.sp, fontWeight = FontWeight.Black, color = Color.White)
+                        Text("!", fontSize = 8.sp, fontWeight = FontWeight.Black, color = Color.White)
                     }
                 }
             }
+
+            Spacer(Modifier.width(4.dp))
+
+            // Real Money ₹ Cash Wallet Pill (Emerald-Gold)
+            Row(
+                modifier = Modifier
+                    .weight(0.96f)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF064E3B), Color(0xFF047857))))
+                    .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onCashWalletClick)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("💵", fontSize = 13.sp)
+                Text(
+                    text = RmgWalletMath.formatInr(profile.totalCashInr),
+                    color = LudoPalette.GoldText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Brush.verticalGradient(listOf(LudoPalette.PillGreenTop, LudoPalette.PillGreenBottom))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("+", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
+            }
+
+            Spacer(Modifier.width(4.dp))
+
+            // Coins Pill
+            CurrencyPill(
+                icon = "🪙",
+                amountText = formatCoins(profile.coins),
+                onClick = onCoinsClick,
+                modifier = Modifier.weight(1.02f)
+            )
 
             Spacer(Modifier.width(4.dp))
 
@@ -301,33 +348,8 @@ fun RoyalTopBar(
                 icon = "💎",
                 amountText = formatCoins(profile.diamonds),
                 onClick = onDiamondsClick,
-                modifier = Modifier.weight(0.85f)
+                modifier = Modifier.weight(0.86f)
             )
-
-            Spacer(Modifier.width(6.dp))
-
-            // Coins Pill
-            CurrencyPill(
-                icon = "🪙",
-                amountText = formatCoins(profile.coins),
-                onClick = onCoinsClick,
-                modifier = Modifier.weight(1.15f)
-            )
-
-            Spacer(Modifier.width(4.dp))
-
-            // Shopping Cart (Deals & Offers)
-            IconButton(
-                onClick = onCartClick,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    Icons.Default.ShoppingCart,
-                    contentDescription = "Offers",
-                    tint = LudoPalette.GoldBorder,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
         }
         // Thin Gold Trim Divider
         Box(

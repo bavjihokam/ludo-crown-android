@@ -27,6 +27,7 @@ import com.ludocrown.app.ui.theme.LudoPalette
 
 private enum class AdminSection(val icon: String, val label: String) {
     OVERVIEW("📊", "Overview"),
+    RMG_CASH("💵", "Cash/RMG"),
     LIVE_CONTROL("🎮", "Live Control"),
     LIVE_OPS("📢", "Live Ops"),
     ECONOMY("💰", "Economy"),
@@ -39,7 +40,7 @@ private enum class AdminSection(val icon: String, val label: String) {
 }
 
 /**
- * Full 10-Module Deep-Level Super Admin Console (PIN-Locked, Cloud-Synced with Next.js Web Admin!)
+ * Full 11-Module Deep-Level Super Admin Console (PIN-Locked, Cloud & MongoDB Synced with Next.js Web Admin!)
  */
 @Composable
 fun SuperAdminConsoleScreen(
@@ -48,6 +49,15 @@ fun SuperAdminConsoleScreen(
     profile: PlayerProfile,
     friends: List<FriendEntry>,
     cloudState: CloudNetState,
+    allDeposits: List<DepositReqItem>,
+    allWithdrawals: List<WithdrawReqItem>,
+    allKycs: List<KycReqItem>,
+    rmgKpis: RmgKpis,
+    onRefreshAdminRmg: () -> Unit,
+    onAdminDepositAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
+    onAdminWithdrawAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
+    onAdminKycAction: (playerId: String, action: String) -> Unit,
+    onAdjustPlayerCash: (depositDelta: Double, winningsDelta: Double, bonusDelta: Double) -> Unit,
     onUpdateConfig: (action: String, details: String, transform: (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
     onAdjustPlayerWallet: (coinsDelta: Int, diamondsDelta: Int, xpDelta: Int) -> Unit,
     onUnlockAllCosmetics: () -> Unit,
@@ -176,7 +186,7 @@ fun SuperAdminConsoleScreen(
                     GoldBackButton(onClick = onBack)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        OutlinedArcadeText("🛡️ SUPER ADMIN v4.0", fontSize = 16.sp, color = LudoPalette.GoldText)
+                        OutlinedArcadeText("🛡️ SUPER ADMIN v5.0", fontSize = 16.sp, color = LudoPalette.GoldText)
                         Text(
                             if (cloudState.connected) "🌐 Synced Live with Web Dashboard" else "⚡ Local Admin Mode",
                             color = if (cloudState.connected) Color(0xFF4ADE80) else Color(0xFFFACC15),
@@ -243,6 +253,20 @@ fun SuperAdminConsoleScreen(
             ) {
                 when (section) {
                     AdminSection.OVERVIEW -> OverviewAdminTab(adminConfig, profile, cloudState, onUpdateConfig, onOpenLiveSpectate, onSendTestPush)
+                    AdminSection.RMG_CASH -> RmgCashAdminTab(
+                        cfg = adminConfig,
+                        profile = profile,
+                        kpis = rmgKpis,
+                        deposits = allDeposits,
+                        withdrawals = allWithdrawals,
+                        kycs = allKycs,
+                        onRefresh = onRefreshAdminRmg,
+                        onUpdateConfig = onUpdateConfig,
+                        onDepositAction = onAdminDepositAction,
+                        onWithdrawAction = onAdminWithdrawAction,
+                        onKycAction = onAdminKycAction,
+                        onAdjustPlayerCash = onAdjustPlayerCash
+                    )
                     AdminSection.LIVE_CONTROL -> LiveControlAdminTab(onOpenLiveSpectate)
                     AdminSection.LIVE_OPS -> LiveOpsAdminTab(adminConfig, onUpdateConfig)
                     AdminSection.ECONOMY -> EconomyAdminTab(adminConfig, profile, onUpdateConfig, onAdjustPlayerWallet, onResetDailyLimits)
@@ -795,5 +819,200 @@ private fun SecurityAuditAdminTab(
                 Text(log.time, color = Color(0xFF94A3B8), fontSize = 10.sp)
             }
         }
+    }
+}
+
+@Composable
+private fun RmgCashAdminTab(
+    cfg: AdminLiveConfig,
+    profile: PlayerProfile,
+    kpis: RmgKpis,
+    deposits: List<DepositReqItem>,
+    withdrawals: List<WithdrawReqItem>,
+    kycs: List<KycReqItem>,
+    onRefresh: () -> Unit,
+    onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
+    onDepositAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
+    onWithdrawAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
+    onKycAction: (playerId: String, action: String) -> Unit,
+    onAdjustPlayerCash: (depositDelta: Double, winningsDelta: Double, bonusDelta: Double) -> Unit
+) {
+    var upiDraft by remember(cfg.adminUpiId) { mutableStateOf(cfg.adminUpiId) }
+    var nameDraft by remember(cfg.adminUpiName) { mutableStateOf(cfg.adminUpiName) }
+    LaunchedEffect(Unit) { onRefresh() }
+
+    AdminCard("💵 REAL MONEY (RMG) FINANCIAL OVERVIEW") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            RmgMiniStat("📥 Deposits", "₹${kpis.totalDepositsInr}", Modifier.weight(1f))
+            RmgMiniStat("💸 Paid Out", "₹${kpis.totalWithdrawalsInr}", Modifier.weight(1f))
+            RmgMiniStat("🏦 Rake", "₹${kpis.totalRakeInr.toInt()}", Modifier.weight(1f))
+        }
+        RoyalBluePillButton("🔄 Refresh MongoDB Cash Queues", onRefresh, modifier = Modifier.fillMaxWidth())
+    }
+
+    AdminCard("🎛️ RMG MASTER SWITCHES & UPI SETTINGS") {
+        AdminSwitchRow("💵 Real Money Betting Mode ON", cfg.rmgEnabled) { v ->
+            onUpdateConfig("RMG_ENABLED", "$v") { it.copy(rmgEnabled = v) }
+        }
+        AdminSwitchRow("⚡ Allow Instant Test Top-Up", cfg.rmgAllowTestTopup) { v ->
+            onUpdateConfig("RMG_TEST_TOPUP", "$v") { it.copy(rmgAllowTestTopup = v) }
+        }
+        AdminSwitchRow("🪪 Require KYC Before Withdraw", cfg.kycRequiredForWithdraw) { v ->
+            onUpdateConfig("RMG_KYC_REQ", "$v") { it.copy(kycRequiredForWithdraw = v) }
+        }
+        AdminSwitchRow("🤖 Allow Bot Fill if No Real Opponent (Default: OFF)", cfg.allowOnlineBotFill) { v ->
+            onUpdateConfig("ALLOW_BOT_FILL", "allowOnlineBotFill=$v") { it.copy(allowOnlineBotFill = v) }
+        }
+        OutlinedTextField(
+            value = upiDraft,
+            onValueChange = { upiDraft = it },
+            label = { Text("Merchant UPI ID (QR & Pay Now)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = nameDraft,
+            onValueChange = { nameDraft = it },
+            label = { Text("Merchant Display Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        RoyalGreenPillButton("💾 SAVE & PUSH UPI ID LIVE", {
+            onUpdateConfig("UPDATE_UPI", upiDraft) { it.copy(adminUpiId = upiDraft.trim(), adminUpiName = nameDraft.trim()) }
+        }, modifier = Modifier.fillMaxWidth())
+
+        Text("Platform Rake % (${cfg.platformRakePercent}%):", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(0, 5, 10, 15, 20).forEach { r ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (cfg.platformRakePercent == r) Color(0xFF15803D) else Color(0xFF071333))
+                        .clickable { onUpdateConfig("SET_RAKE", "$r%") { it.copy(platformRakePercent = r) } }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("$r%", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+            }
+        }
+
+        Text("Bonus Usable % per Match (${cfg.bonusUsablePercent}%):", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(0, 10, 20, 30, 50).forEach { b ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (cfg.bonusUsablePercent == b) LudoPalette.CardGoldMid else Color(0xFF071333))
+                        .clickable { onUpdateConfig("SET_BONUS_PCT", "$b%") { it.copy(bonusUsablePercent = b) } }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("$b%", color = if (cfg.bonusUsablePercent == b) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+            }
+        }
+
+        Text("House Edge / Bot Boost on Cash Tables (${cfg.cashHouseEdgePercent}%):", color = Color(0xFFFCA5A5), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(0, 5, 10, 15, 25).forEach { h ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (cfg.cashHouseEdgePercent == h) Color(0xFFDC2626) else Color(0xFF071333))
+                        .clickable { onUpdateConfig("SET_HOUSE_EDGE", "$h%") { it.copy(cashHouseEdgePercent = h) } }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text(if (h == 0) "Fair" else "+$h%", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+            }
+        }
+    }
+
+    AdminCard("💰 INSTANT INR WALLET ADJUST (THIS DEVICE)") {
+        Text(
+            "Dep ${RmgWalletMath.formatInr(profile.cashDeposit)} • Win ${RmgWalletMath.formatInr(profile.cashWinnings)} • Bon ${RmgWalletMath.formatInr(profile.cashBonus)}",
+            color = Color(0xFF4ADE80),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            RoyalGreenPillButton("+₹500 Dep", { onAdjustPlayerCash(500.0, 0.0, 0.0) }, modifier = Modifier.weight(1f))
+            RoyalBluePillButton("+₹500 Win", { onAdjustPlayerCash(0.0, 500.0, 0.0) }, modifier = Modifier.weight(1f))
+            RoyalBluePillButton("+₹100 Bon", { onAdjustPlayerCash(0.0, 0.0, 100.0) }, modifier = Modifier.weight(1f))
+        }
+    }
+
+    val pendingDeps = deposits.filter { it.status == "PENDING" }
+    AdminCard("📥 PENDING DEPOSIT UTR QUEUE (${pendingDeps.size})") {
+        if (pendingDeps.isEmpty()) {
+            Text("No pending UPI deposit requests.", color = Color(0xFF93C5FD), fontSize = 11.sp)
+        } else {
+            pendingDeps.take(10).forEach { d ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF071333)).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("${d.playerName} • ₹${d.amountInr.toInt()} • UTR: ${d.utrNumber}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RoyalGreenPillButton("✅ Approve", { onDepositAction(d.reqId, d.playerId, d.amountInr, "APPROVE") }, modifier = Modifier.weight(1f))
+                        RoyalBluePillButton("❌ Reject", { onDepositAction(d.reqId, d.playerId, d.amountInr, "REJECT") }, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+
+    val pendingWdrs = withdrawals.filter { it.status == "PENDING" }
+    AdminCard("💸 PENDING WITHDRAWAL QUEUE (${pendingWdrs.size})") {
+        if (pendingWdrs.isEmpty()) {
+            Text("No pending withdrawal requests.", color = Color(0xFF93C5FD), fontSize = 11.sp)
+        } else {
+            pendingWdrs.take(10).forEach { w ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF071333)).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("${w.playerName} • ₹${w.amountInr.toInt()} → ${if (w.method == "UPI") w.upiId else w.bankAccount}", color = Color(0xFFFDE047), fontWeight = FontWeight.Black, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RoyalGreenPillButton("✅ Mark Paid", { onWithdrawAction(w.reqId, w.playerId, w.amountInr, "APPROVE") }, modifier = Modifier.weight(1f))
+                        RoyalBluePillButton("↩️ Refund", { onWithdrawAction(w.reqId, w.playerId, w.amountInr, "REJECT") }, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+
+    val pendingKycs = kycs.filter { it.status == "PENDING" }
+    AdminCard("🪪 PENDING KYC QUEUE (${pendingKycs.size})") {
+        if (pendingKycs.isEmpty()) {
+            Text("No pending KYC verifications.", color = Color(0xFF93C5FD), fontSize = 11.sp)
+        } else {
+            pendingKycs.take(10).forEach { k ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF071333)).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("${k.fullName} • PAN: ${k.panNumber} • Aadhar: ••••${k.aadhaarLast4}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RoyalGreenPillButton("✅ Verify", { onKycAction(k.playerId, "VERIFY") }, modifier = Modifier.weight(1f))
+                        RoyalBluePillButton("❌ Reject", { onKycAction(k.playerId, "REJECT") }, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RmgMiniStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF071333))
+            .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+            .padding(vertical = 8.dp, horizontal = 4.dp)
+    ) {
+        Text(value, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 14.sp)
+        Text(label, color = Color(0xFFBFDBFE), fontSize = 10.sp)
     }
 }

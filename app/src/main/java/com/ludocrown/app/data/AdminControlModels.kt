@@ -79,7 +79,24 @@ data class AdminLiveConfig(
         PromoCodeItem("KING5000", 5000, 25, true),
         PromoCodeItem("ROYALVIP", 2500, 50, true),
         PromoCodeItem("LUDO2026", 10000, 100, true)
-    )
+    ),
+    // Real Money Gaming (RMG) v5.0 Controls
+    val rmgEnabled: Boolean = true,
+    val rmgAllowTestTopup: Boolean = true,
+    val adminUpiId: String = "ludocrown@upi",
+    val adminUpiName: String = "Ludo Crown Official",
+    val minDepositInr: Int = 50,
+    val maxDepositInr: Int = 50000,
+    val minWithdrawInr: Int = 100,
+    val maxWithdrawInr: Int = 25000,
+    val platformRakePercent: Int = 10,
+    val bonusUsablePercent: Int = 10,
+    val referralBonusInr: Int = 25,
+    val kycRequiredForWithdraw: Boolean = false,
+    val cashHouseEdgePercent: Int = 0,
+    // Real Multiplayer Strict Mode (Default OFF = zero fake bot matches!)
+    val allowOnlineBotFill: Boolean = false,
+    val botFillWaitSeconds: Int = 25
 )
 
 class AdminRepository(context: Context) {

@@ -19,6 +19,7 @@ sealed class AdminMatchCommand {
 
 data class LiveMatchSnapshot(
     val active: Boolean = false,
+    val roomCode: String = "",
     val matchType: String = "",
     val variant: String = "",
     val arms: Int = 4,
@@ -29,6 +30,10 @@ data class LiveMatchSnapshot(
     val paused: Boolean = false,
     val queuedNextDice: Int = 0,
     val bannerText: String = "",
+    val isCashMatch: Boolean = false,
+    val cashEntryInr: Double = 0.0,
+    val cashPrizePoolInr: Double = 0.0,
+    val cashRakeInr: Double = 0.0,
     val players: List<PlayerSnapshot> = emptyList()
 )
 
@@ -72,6 +77,7 @@ object LiveMatchBridge {
         } else {
             LiveMatchSnapshot(
                 active = true,
+                roomCode = state.config.roomCode ?: "LOCAL_${state.config.matchType.name}",
                 matchType = state.config.matchType.name,
                 variant = state.config.variant.label,
                 arms = state.arms,
@@ -82,6 +88,10 @@ object LiveMatchBridge {
                 paused = isPaused,
                 queuedNextDice = nextDice,
                 bannerText = state.bannerText,
+                isCashMatch = state.config.isCashMatch,
+                cashEntryInr = state.config.cashEntryInr,
+                cashPrizePoolInr = state.config.cashPrizePoolInr,
+                cashRakeInr = state.config.cashRakeInr,
                 players = state.players.map { p ->
                     PlayerSnapshot(
                         seatIndex = p.seatIndex,

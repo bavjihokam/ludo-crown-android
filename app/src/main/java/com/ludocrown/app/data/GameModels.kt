@@ -52,7 +52,15 @@ data class GameLaunchConfig(
     val keepOneTokenOut: Boolean = false,
     val voiceChatEnabled: Boolean = false,
     val roomCode: String? = null,
-    val tournamentRound: Int = -1
+    val tournamentRound: Int = -1,
+    // Real Money Gaming (RMG) v5.0 Cash Match Stakes
+    val isCashMatch: Boolean = false,
+    val cashEntryInr: Double = 0.0,
+    val cashPrizePoolInr: Double = 0.0,
+    val cashRakeInr: Double = 0.0,
+    // Real Multi-Device Multiplayer (v5.1)
+    val mySeatIndex: Int = 0, // -1 = all local human seats (Pass N Play), 0..5 = this phone's seat
+    val isRemoteMultiplayer: Boolean = false
 )
 
 enum class InventoryCategory(val title: String) {
@@ -223,5 +231,21 @@ data class PlayerProfile(
     val kingPassActive: Boolean = false,
     val linkedEmail: String = "",
     val loginProvider: String = "Guest",
-    val adRewardsToday: Int = 0
-)
+    val adRewardsToday: Int = 0,
+    // 3-Bucket Real Money (₹ INR) Wallet + KYC + Referral
+    val cashDeposit: Double = 0.0,
+    val cashWinnings: Double = 0.0,
+    val cashBonus: Double = 50.0,
+    val kycStatus: String = "UNVERIFIED", // UNVERIFIED | PENDING | VERIFIED | REJECTED
+    val kycFullName: String = "",
+    val kycPan: String = "",
+    val kycAadhaarLast4: String = "",
+    val kycUpiId: String = "",
+    val referralCode: String = "CROWN2026",
+    val referredBy: String = "",
+    val referralCount: Int = 0,
+    val referralEarningsInr: Double = 0.0
+) {
+    val totalCashInr: Double
+        get() = (cashDeposit + cashWinnings + cashBonus).coerceAtLeast(0.0)
+}

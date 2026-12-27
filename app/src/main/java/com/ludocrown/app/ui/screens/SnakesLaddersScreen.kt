@@ -23,9 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.audio.SoundEngine
-import com.ludocrown.app.data.GameCatalog
-import com.ludocrown.app.data.LudoColor
-import com.ludocrown.app.data.PlayerProfile
+import com.ludocrown.app.data.*
 import com.ludocrown.app.network.CloudMultiplayerManager
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
@@ -41,9 +39,16 @@ import kotlin.random.Random
 @Composable
 fun SnakesLaddersScreen(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig,
+    startInCashMode: Boolean = false,
     sound: SoundEngine,
     cloudManager: CloudMultiplayerManager,
     onWinReward: (Int) -> Unit,
+    onCashEntry: (Double) -> CashSplitResult,
+    onCashWinReward: (prizeInr: Double, rakeInr: Double, stakeInr: Double) -> Unit,
+    onCashLossLog: (stakeInr: Double) -> Unit,
+    onOpenWallet: () -> Unit,
+    onShowToast: (String) -> Unit,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -52,6 +57,8 @@ fun SnakesLaddersScreen(
     val snakes = remember { mapOf(27 to 5, 40 to 3, 43 to 18, 54 to 31, 66 to 45, 76 to 58, 89 to 53, 99 to 41) }
 
     var inSetup by remember { mutableStateOf(true) }
+    var isCashTable by remember(startInCashMode) { mutableStateOf(startInCashMode && adminConfig.rmgEnabled) }
+    var cashStake by remember { mutableIntStateOf(25) }
     var playerCount by remember { mutableIntStateOf(2) }
     var playMode by remember { mutableIntStateOf(0) } // 0=VS AI, 1=PASS N PLAY, 2=ONLINE CLOUD
     val vsAi = playMode != 1
@@ -125,7 +132,13 @@ fun SnakesLaddersScreen(
                 if (pos == 100) {
                     winner = pName
                     sound.playVictory()
-                    if (turnIdx == 0) onWinReward(350 * playerCount / 2)
+                    if (isCashTable) {
+                        val (netPrize, rake) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
+                        if (turnIdx == 0) onCashWinReward(netPrize, rake, cashStake.toDouble())
+                        else onCashLossLog(cashStake.toDouble())
+                    } else {
+                        if (turnIdx == 0) onWinReward(350 * playerCount / 2)
+                    }
                     rolling = false
                     return@launch
                 }
@@ -218,12 +231,61 @@ fun SnakesLaddersScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
-                    RoyalGreenPillButton("▶ START GAME", {
-                        if (playMode == 2) cloudManager.joinRoomChannel(snakesRoomCode, profile.name)
-                        resetGame()
-                        inSetup = false
-                    }, modifier = Modifier.fillMaxWidth(0.75f))
+                    Spacer(Modifier.height(10.dp))
+                    if (adminConfig.rmgEnabled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(false to "🪙 FREE COINS", true to "💵 REAL ₹ CASH").forEach { (cash, lbl) ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isCashTable == cash) (if (cash) Color(0xFF15803D) else Color(0xFF1D4ED8)) else Color(0xFF0A1D4D))
+                                        .border(1.5.dp, if (isCashTable == cash) LudoPalette.GoldGlow else Color(0xFF334155), RoundedCornerShape(10.dp))
+                                        .clickable { isCashTable = cash }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(lbl, color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                            }
+                        }
+                        if (isCashTable) {
+                            Spacer(Modifier.height(8.dp))
+                            val (netPrize, _) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
+                            Text("CASH ENTRY (WIN ${RmgWalletMath.formatInr(netPrize)})", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(10, 25, 50, 100, 500, 1000).forEach { amt ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (cashStake == amt) LudoPalette.CardGoldMid else Color(0xFF0A1D4D))
+                                            .clickable { cashStake = amt }
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("₹$amt", color = if (cashStake == amt) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    RoyalGreenPillButton(
+                        text = if (isCashTable) "💵 PLAY CASH TABLE (₹$cashStake)" else "▶ START GAME",
+                        onClick = {
+                            if (isCashTable) {
+                                val split = onCashEntry(cashStake.toDouble())
+                                if (!split.ok) {
+                                    onShowToast(split.error)
+                                    onOpenWallet()
+                                    return@RoyalGreenPillButton
+                                }
+                            }
+                            if (playMode == 2) cloudManager.joinRoomChannel(snakesRoomCode, profile.name)
+                            resetGame()
+                            inSetup = false
+                        },
+                        modifier = Modifier.fillMaxWidth(0.85f)
+                    )
                 }
             }
             GoldBackButton(onClick = onBack, modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(16.dp))
@@ -241,7 +303,14 @@ fun SnakesLaddersScreen(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 GoldBackButton(onClick = { inSetup = true })
-                OutlinedArcadeText("SNAKES & LADDERS (${playerCount}P)", fontSize = 16.sp, color = LudoPalette.GoldText)
+                OutlinedArcadeText(
+                    if (isCashTable) {
+                        val (netP, _) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
+                        "💵 CASH SNAKES • WIN ${RmgWalletMath.formatInr(netP)}"
+                    } else "SNAKES & LADDERS (${playerCount}P)",
+                    fontSize = 15.sp,
+                    color = LudoPalette.GoldText
+                )
                 Text("🐍🪜", fontSize = 22.sp)
             }
 

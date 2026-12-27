@@ -99,6 +99,27 @@ fun LiveMatchDirectorPanel(
                 }
             }
 
+            if (match.config.isCashMatch) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF065F46))
+                        .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("💵 REAL CASH TABLE", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    Text(
+                        "Entry ₹${match.config.cashEntryInr.toInt()} • Pool ₹${match.config.cashPrizePoolInr.toInt()} • Rake ₹${match.config.cashRakeInr.toInt()}",
+                        color = LudoPalette.GoldText,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
             // 1. LIVE DICE RESULT OVERRIDE (CURRENT DICE)
             Column(
                 modifier = Modifier

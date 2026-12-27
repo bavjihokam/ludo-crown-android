@@ -159,9 +159,22 @@ fun LudoGameScreen(
         }
     }
 
-    // Execute a Dice Roll + smooth tumble animation
-    fun triggerRoll(forcedRoll: Int? = null) {
+    // Real Multi-Device Seat Ownership Check:
+    // Offline (Computer/Pass-N-Play): local phone controls all non-bot seats.
+    // Remote Multiplayer (Online/Cash/Friends/TeamUp): local phone ONLY controls `config.mySeatIndex`!
+    fun isLocalControlFor(seatIndex: Int): Boolean {
+        val p = match.players.getOrNull(seatIndex) ?: return false
+        if (p.isBot) return false
+        return if (!config.isRemoteMultiplayer) true else seatIndex == config.mySeatIndex
+    }
+
+    // Execute a Dice Roll + smooth tumble animation (broadcasts to all real remote phones!)
+    fun triggerRoll(forcedRoll: Int? = null, fromRemote: Boolean = false) {
         if (match.phase != TurnPhase.WAITING_FOR_ROLL || showGameStartBanner || isMatchPaused) return
+        val actingSeat = match.currentTurnSeat
+        val actingPlayer = match.players.getOrNull(actingSeat) ?: return
+        if (!fromRemote && !actingPlayer.isBot && !isLocalControlFor(actingSeat)) return
+
         scope.launch {
             match = match.copy(phase = TurnPhase.ROLLING)
             sound.playDiceRoll()
@@ -172,21 +185,39 @@ fun LudoGameScreen(
             }
             diceRotation = 0f
             val queuedAdminRoll = LiveMatchBridge.consumeQueuedNextDice()
-            val qaOverride = if (adminConfig.qaTestModeEnabled && adminConfig.qaForcedDice in 1..6 && match.currentTurnSeat == 0) adminConfig.qaForcedDice else null
-            val rolledState = LudoEngine.applyDiceRoll(match, forcedRoll ?: queuedAdminRoll ?: qaOverride)
+            val qaOverride = if (adminConfig.qaTestModeEnabled && adminConfig.qaForcedDice in 1..6 && actingSeat == config.mySeatIndex) adminConfig.qaForcedDice else null
+            val houseBotRoll = if (
+                forcedRoll == null && queuedAdminRoll == null && qaOverride == null &&
+                config.isCashMatch && adminConfig.cashHouseEdgePercent > 0 &&
+                actingPlayer.isBot &&
+                Random.nextInt(100) < adminConfig.cashHouseEdgePercent
+            ) {
+                if (actingPlayer.tokens.all { it.progress == -1 }) 6 else listOf(4, 5, 6).random()
+            } else null
+
+            val rolledState = LudoEngine.applyDiceRoll(match, forcedRoll ?: queuedAdminRoll ?: qaOverride ?: houseBotRoll)
             diceAnimValue = rolledState.diceValue
             match = rolledState
+
+            // Broadcast real dice roll to all connected phones in this Room!
+            if (!fromRemote && config.isRemoteMultiplayer && config.roomCode != null) {
+                cloudManager.sendRoomAction(config.roomCode, "ROLL", "$actingSeat:${rolledState.diceValue}")
+            }
+
             if (rolledState.diceValue == 6) {
                 sound.speakCallout(if (profile.language == "हिन्दी") "छक्का! फिर से चलें" else "Six! Bonus roll!", profile.language)
             }
             turnTimeLeft = baseTurnSecs
 
-            // Auto-move when human has exactly 1 movable token (snappy Ludo King UX!)
+            // Auto-move ONLY for the locally controlled seat when exactly 1 token is movable
             val activePlayer = rolledState.players[rolledState.currentTurnSeat]
-            if (rolledState.phase == TurnPhase.WAITING_FOR_MOVE && !activePlayer.isBot && rolledState.movableTokenIds.size == 1) {
+            val localCanAutoMove = !fromRemote && isLocalControlFor(rolledState.controllingSeatForMove)
+            if (localCanAutoMove && rolledState.phase == TurnPhase.WAITING_FOR_MOVE && !activePlayer.isBot && rolledState.movableTokenIds.size == 1) {
                 delay(240)
                 val singleId = rolledState.movableTokenIds.first()
-                // Hop animation + apply
+                if (config.isRemoteMultiplayer && config.roomCode != null) {
+                    cloudManager.sendRoomAction(config.roomCode, "MOVE", "${rolledState.controllingSeatForMove}:$singleId")
+                }
                 performTokenMove(
                     current = match,
                     tokenId = singleId,
@@ -206,9 +237,16 @@ fun LudoGameScreen(
         }
     }
 
-    fun triggerMove(tokenId: Int) {
+    fun triggerMove(tokenId: Int, fromRemote: Boolean = false) {
         if (match.phase != TurnPhase.WAITING_FOR_MOVE) return
         if (tokenId !in match.movableTokenIds) return
+        val actingSeat = match.controllingSeatForMove
+        val actingPlayer = match.players.getOrNull(actingSeat) ?: return
+        if (!fromRemote && !actingPlayer.isBot && !isLocalControlFor(actingSeat)) return
+
+        if (!fromRemote && config.isRemoteMultiplayer && config.roomCode != null) {
+            cloudManager.sendRoomAction(config.roomCode, "MOVE", "$actingSeat:$tokenId")
+        }
         scope.launch {
             performTokenMove(
                 current = match,
@@ -267,10 +305,14 @@ fun LudoGameScreen(
             turnTimeLeft--
         }
         if (turnTimeLeft <= 0) {
-            if (match.phase == TurnPhase.WAITING_FOR_ROLL) {
-                triggerRoll()
-            } else if (match.phase == TurnPhase.WAITING_FOR_MOVE && match.movableTokenIds.isNotEmpty()) {
-                triggerMove(LudoEngine.chooseBestAIMove(match))
+            // In remote multiplayer, ONLY the active player's phone runs auto-play on timeout!
+            val shouldAct = !config.isRemoteMultiplayer || isLocalControlFor(match.currentTurnSeat)
+            if (shouldAct) {
+                if (match.phase == TurnPhase.WAITING_FOR_ROLL) {
+                    triggerRoll()
+                } else if (match.phase == TurnPhase.WAITING_FOR_MOVE && match.movableTokenIds.isNotEmpty()) {
+                    triggerMove(LudoEngine.chooseBestAIMove(match))
+                }
             }
         }
     }
@@ -292,7 +334,8 @@ fun LudoGameScreen(
         if (match.phase == TurnPhase.MATCH_OVER && !resultRecorded) {
             resultRecorded = true
             sound.playVictory()
-            val human = match.players.first()
+            val mySeat = if (config.mySeatIndex >= 0) config.mySeatIndex else 0
+            val human = match.players.getOrNull(mySeat) ?: match.players.first()
             val won = if (config.isTeamUp) match.winningTeamId == human.teamId
             else if (config.twoWinnersSplit) human.finishedRank in 1..2
             else human.finishedRank == 1
@@ -302,7 +345,7 @@ fun LudoGameScreen(
                 won -> (if (config.prizePool > 0) config.prizePool - config.entryFee else 250).coerceAtLeast(150)
                 else -> -config.entryFee
             }
-            val oppName = match.players.firstOrNull { it.seatIndex != 0 }?.name ?: "Computer"
+            val oppName = match.players.firstOrNull { it.seatIndex != mySeat }?.name ?: "Opponent"
             onMatchFinished(
                 won,
                 human.finishedRank.coerceAtLeast(1),
@@ -314,16 +357,39 @@ fun LudoGameScreen(
         }
     }
 
-    // Cloud Room Live Sync Listener (4G/5G remote Friends room moves & emojis!)
+    // Cloud Room Live Sync Listener (Real 4G/5G Turn-by-Turn Sync across 2-6 Phones!)
     LaunchedEffect(config.roomCode) {
         val code = config.roomCode ?: return@LaunchedEffect
+        cloudManager.joinRoomChannel(code, profile.name)
         cloudManager.onRoomEvent = { _, payload ->
             val parts = payload.split("|", limit = 2)
             if (parts.size == 2) {
                 when (parts[0]) {
-                    "EMOJI" -> floatingReaction = "Friend" to parts[1]
-                    "ROLL" -> parts[1].toIntOrNull()?.let { r -> triggerRoll(r) }
-                    "MOVE" -> parts[1].toIntOrNull()?.let { tid -> triggerMove(tid) }
+                    "EMOJI" -> floatingReaction = "Player" to parts[1]
+                    "ROLL" -> {
+                        val sub = parts[1].split(":")
+                        if (sub.size == 2) {
+                            val seat = sub[0].toIntOrNull()
+                            val diceVal = sub[1].toIntOrNull()
+                            if (seat != null && diceVal != null && seat == match.currentTurnSeat && seat != config.mySeatIndex) {
+                                triggerRoll(forcedRoll = diceVal, fromRemote = true)
+                            }
+                        } else {
+                            parts[1].toIntOrNull()?.let { r -> triggerRoll(forcedRoll = r, fromRemote = true) }
+                        }
+                    }
+                    "MOVE" -> {
+                        val sub = parts[1].split(":")
+                        if (sub.size == 2) {
+                            val seat = sub[0].toIntOrNull()
+                            val tid = sub[1].toIntOrNull()
+                            if (seat != null && tid != null && seat == match.controllingSeatForMove && seat != config.mySeatIndex) {
+                                triggerMove(tid, fromRemote = true)
+                            }
+                        } else {
+                            parts[1].toIntOrNull()?.let { tid -> triggerMove(tid, fromRemote = true) }
+                        }
+                    }
                 }
             }
         }
@@ -398,12 +464,16 @@ fun LudoGameScreen(
                 ) {
                     Text(
                         text = buildString {
-                            append(config.variant.label.uppercase())
-                            if (config.isTeamUp) append(" • 2v2")
-                            if (config.boardShape != BoardShape.FOUR_PLAYER) append(" • ${config.boardShape.label}")
-                            if (config.prizePool > 0) append(" • 🪙${formatCoins(config.prizePool)}")
+                            if (config.isCashMatch) {
+                                append("💵 CASH ₹${config.cashEntryInr.toInt()} → WIN ${RmgWalletMath.formatInr(config.cashPrizePoolInr)}")
+                            } else {
+                                append(config.variant.label.uppercase())
+                                if (config.isTeamUp) append(" • 2v2")
+                                if (config.boardShape != BoardShape.FOUR_PLAYER) append(" • ${config.boardShape.label}")
+                                if (config.prizePool > 0) append(" • 🪙${formatCoins(config.prizePool)}")
+                            }
                         },
-                        color = LudoPalette.GoldText,
+                        color = if (config.isCashMatch) Color(0xFF4ADE80) else LudoPalette.GoldText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -500,7 +570,7 @@ fun LudoGameScreen(
                     PlayerHudPod(
                         player = p,
                         isActive = match.currentTurnSeat == p.seatIndex,
-                        canRoll = match.currentTurnSeat == p.seatIndex && match.phase == TurnPhase.WAITING_FOR_ROLL && !p.isBot,
+                        canRoll = match.currentTurnSeat == p.seatIndex && match.phase == TurnPhase.WAITING_FOR_ROLL && isLocalControlFor(p.seatIndex),
                         diceValue = if (match.currentTurnSeat == p.seatIndex) diceAnimValue else 6,
                         diceRotation = if (match.currentTurnSeat == p.seatIndex) diceRotation else 0f,
                         diceSkin = diceSkin,
@@ -662,7 +732,7 @@ fun LudoGameScreen(
                     PlayerHudPod(
                         player = p,
                         isActive = match.currentTurnSeat == p.seatIndex,
-                        canRoll = match.currentTurnSeat == p.seatIndex && match.phase == TurnPhase.WAITING_FOR_ROLL && !p.isBot,
+                        canRoll = match.currentTurnSeat == p.seatIndex && match.phase == TurnPhase.WAITING_FOR_ROLL && isLocalControlFor(p.seatIndex),
                         diceValue = if (match.currentTurnSeat == p.seatIndex) diceAnimValue else 6,
                         diceRotation = if (match.currentTurnSeat == p.seatIndex) diceRotation else 0f,
                         diceSkin = diceSkin,
@@ -890,20 +960,59 @@ fun LudoGameScreen(
                     .background(Color.Black.copy(alpha = 0.78f)),
                 contentAlignment = Alignment.Center
             ) {
-                val human = match.players.first()
-                val won = if (config.isTeamUp) match.winningTeamId == human.teamId else human.finishedRank == 1
+                val mySeat = if (config.mySeatIndex >= 0) config.mySeatIndex else 0
+                val human = match.players.getOrNull(mySeat) ?: match.players.first()
+                val won = if (config.isTeamUp) match.winningTeamId == human.teamId
+                else if (config.twoWinnersSplit) human.finishedRank in 1..2
+                else human.finishedRank == 1
+                val cashWonInr = when {
+                    !config.isCashMatch -> 0.0
+                    config.twoWinnersSplit && human.finishedRank == 1 -> config.cashPrizePoolInr * 0.65
+                    config.twoWinnersSplit && human.finishedRank == 2 -> config.cashPrizePoolInr * 0.35
+                    won -> config.cashPrizePoolInr
+                    else -> 0.0
+                }
                 RoyalModalPanel(
-                    title = if (won) "👑 VICTORY! 👑" else "MATCH FINISHED",
-                    ribbonRed = true,
+                    title = if (won) (if (config.isCashMatch) "💵 CASH VICTORY! 👑" else "👑 VICTORY! 👑") else "MATCH FINISHED",
+                    ribbonRed = !config.isCashMatch || !won,
                     modifier = Modifier.padding(20.dp)
                 ) {
-                    Text(
-                        if (won) "Congratulations! You ruled the board!" else "Great game! Try a rematch!",
-                        color = LudoPalette.GoldText,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
+                    if (config.isCashMatch) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (won) Color(0xFF065F46) else Color(0xFF7F1D1D))
+                                .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    if (won) "🎉 +${RmgWalletMath.formatInr(cashWonInr)} CREDITED TO WINNINGS!"
+                                    else "Entry ${RmgWalletMath.formatInr(config.cashEntryInr)} • Better luck next match!",
+                                    color = LudoPalette.GoldText,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    "Pool: ${RmgWalletMath.formatInr(config.cashPrizePoolInr)} • Platform Rake: ${RmgWalletMath.formatInr(config.cashRakeInr)}",
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    } else {
+                        Text(
+                            if (won) "Congratulations! You ruled the board!" else "Great game! Try a rematch!",
+                            color = LudoPalette.GoldText,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     match.players.sortedBy { if (it.finishedRank == 0) 99 else it.finishedRank }.forEach { p ->
                         val medal = when (p.finishedRank) {

@@ -38,12 +38,13 @@ import com.ludocrown.app.ui.theme.LudoPalette
 import kotlinx.coroutines.delay
 
 enum class AppDestination {
-    SPLASH, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN
+    SPLASH, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN, CASH_ARENA, CASH_WALLET
 }
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: GameRepository
     private lateinit var adminRepo: AdminRepository
+    private lateinit var rmgRepo: RmgRepository
     private lateinit var soundEngine: SoundEngine
     private lateinit var lanManager: LanMultiplayerManager
     private lateinit var cloudManager: CloudMultiplayerManager
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
         )
         repository = GameRepository(applicationContext)
         adminRepo = AdminRepository(applicationContext)
+        rmgRepo = RmgRepository(applicationContext)
         soundEngine = SoundEngine(applicationContext)
         lanManager = LanMultiplayerManager()
         cloudManager = CloudMultiplayerManager()
@@ -68,14 +70,20 @@ class MainActivity : ComponentActivity() {
 
         dbApi.checkHealth()
         dbApi.fetchAdminConfigFromMongo { json -> adminRepo.applyRemoteCloudConfig(json) }
-        dbApi.syncPlayerToMongo(repository.profile.value)
+        dbApi.syncPlayerToMongo(repository.profile.value) { sync ->
+            repository.applyServerWallet(sync.cashDeposit, sync.cashWinnings, sync.cashBonus, sync.kycStatus, sync.referralCode)
+        }
 
         adminRepo.onPublishConfigToCloud = { json ->
             cloudManager.publishAdminConfig(json)
             dbApi.saveAdminConfigToMongo(adminRepo.config.value, "ANDROID_SYNC", "Synced config from Android")
         }
         LiveMatchBridge.onSnapshotUpdated = { snap ->
-            cloudManager.publishLiveMatchSnapshot(com.google.gson.Gson().toJson(snap))
+            val snapJson = com.google.gson.Gson().toJson(snap)
+            cloudManager.publishLiveMatchSnapshot(snapJson)
+            if (snap.roomCode.isNotBlank() && !snap.roomCode.startsWith("LOCAL_")) {
+                dbApi.publishRoomHeartbeat(snap.roomCode, if (snap.active) snapJson else null, finished = !snap.active)
+            }
         }
         cloudManager.onRemoteMatchDirectorCmd = { cmd, args ->
             when (cmd) {
@@ -125,11 +133,25 @@ class MainActivity : ComponentActivity() {
             adminRepo.logAudit("WEB_ADMIN", "REMOTE_GRANT", "+$coins coins, +$diamonds diamonds ($note)")
             notifHelper.sendNotification("🎁 Admin Gift Received!", note.ifBlank { "+$coins Coins & +$diamonds Diamonds credited!" })
         }
+        cloudManager.onRemoteCashSyncReceived = { pid, message ->
+            val myId = repository.profile.value.linkedEmail.ifBlank { repository.profile.value.name }
+            if (pid.equals(myId, ignoreCase = true) || pid == "ALL") {
+                dbApi.refreshPlayerRmgData(myId) { deps, wdrs, txns, wallet ->
+                    rmgRepo.updateMyDeposits(deps)
+                    rmgRepo.updateMyWithdrawals(wdrs)
+                    rmgRepo.replacePassbookFromMongo(txns)
+                    wallet?.let {
+                        repository.applyServerWallet(it.cashDeposit, it.cashWinnings, it.cashBonus, it.kycStatus, it.referralCode)
+                    }
+                }
+                notifHelper.sendNotification("💵 Cash Wallet Updated!", message)
+            }
+        }
         cloudManager.ensureConnected()
 
         setContent {
             LudoCrownTheme {
-                LudoCrownApp(repository, adminRepo, soundEngine, lanManager, cloudManager, cloudVoice, dbApi, notifHelper)
+                LudoCrownApp(repository, adminRepo, rmgRepo, soundEngine, lanManager, cloudManager, cloudVoice, dbApi, notifHelper)
             }
         }
     }
@@ -147,6 +169,7 @@ class MainActivity : ComponentActivity() {
 private fun LudoCrownApp(
     repo: GameRepository,
     adminRepo: AdminRepository,
+    rmgRepo: RmgRepository,
     sound: SoundEngine,
     lanManager: LanMultiplayerManager,
     cloudManager: CloudMultiplayerManager,
@@ -158,7 +181,15 @@ private fun LudoCrownApp(
     val adminConfig by adminRepo.config.collectAsState()
     val auditLogs by adminRepo.auditLogs.collectAsState()
     val dbStatus by dbApi.status.collectAsState()
+    val passbook by rmgRepo.passbook.collectAsState()
+    val myDeposits by rmgRepo.myDeposits.collectAsState()
+    val myWithdrawals by rmgRepo.myWithdrawals.collectAsState()
+    val allAdminDeposits by rmgRepo.allDeposits.collectAsState()
+    val allAdminWithdrawals by rmgRepo.allWithdrawals.collectAsState()
+    val allAdminKycs by rmgRepo.allKycs.collectAsState()
+    val rmgKpis by rmgRepo.kpis.collectAsState()
     var mongoLeaderboard by remember { mutableStateOf<List<com.ludocrown.app.network.LiveLeaderboardEntry>>(emptyList()) }
+    var liveCounts by remember { mutableStateOf(LiveLobbyCounts()) }
     val history by repo.history.collectAsState()
     val friends by repo.friends.collectAsState()
     val chatMessages by repo.chatMessages.collectAsState()
@@ -172,8 +203,103 @@ private fun LudoCrownApp(
     var activeMatchConfig by remember { mutableStateOf<GameLaunchConfig?>(null) }
     var matchNonce by remember { mutableIntStateOf(0) }
     var tournamentRound by remember { mutableIntStateOf(0) }
+    var tournamentIsCashCup by remember { mutableStateOf(false) }
+    var tournamentCashEntry by remember { mutableIntStateOf(100) }
+    var sevenUpStartCash by remember { mutableStateOf(false) }
+    var snakesStartCash by remember { mutableStateOf(false) }
     var spectateIsLive by remember { mutableStateOf(true) }
     var activeReplayRecord by remember { mutableStateOf<MatchRecord?>(null) }
+
+    val playerId = profile.linkedEmail.ifBlank { profile.name }
+
+    fun refreshMyRmg() {
+        dbApi.refreshPlayerRmgData(playerId) { deps, wdrs, txns, wallet ->
+            rmgRepo.updateMyDeposits(deps)
+            rmgRepo.updateMyWithdrawals(wdrs)
+            rmgRepo.replacePassbookFromMongo(txns)
+            wallet?.let {
+                repo.applyServerWallet(it.cashDeposit, it.cashWinnings, it.cashBonus, it.kycStatus, it.referralCode)
+            }
+        }
+    }
+
+    fun refreshAdminRmgQueues() {
+        dbApi.fetchAdminRmgQueues { deps, wdrs, kycs, kpis ->
+            rmgRepo.updateAdminQueues(deps, wdrs, kycs, kpis)
+        }
+    }
+
+    fun chargeCashStake(amountInr: Double, type: String, note: String): CashSplitResult {
+        val split = repo.debitCashEntry(amountInr, adminConfig.bonusUsablePercent)
+        if (!split.ok) return split
+        rmgRepo.appendLocalTxn(type = type, amountInr = -amountInr, bucket = "MIXED", note = note)
+        dbApi.logCashTransactionToMongo(
+            playerId = playerId,
+            playerName = profile.name,
+            type = type,
+            amountInr = -amountInr,
+            depositDelta = -split.usedDeposit,
+            winningsDelta = -split.usedWinnings,
+            bonusDelta = -split.usedBonus,
+            rakeInr = 0.0,
+            bucket = "MIXED",
+            note = note
+        )
+        return split
+    }
+
+    fun creditCashWin(
+        payoutInr: Double,
+        rakeInr: Double,
+        stakeInr: Double,
+        type: String,
+        gameType: String,
+        pickLabel: String,
+        odds: Double,
+        note: String
+    ) {
+        repo.creditCashWinnings(payoutInr)
+        rmgRepo.appendLocalTxn(type = type, amountInr = payoutInr, bucket = "WINNINGS", rakeInr = rakeInr, note = note)
+        dbApi.logCashTransactionToMongo(
+            playerId = playerId,
+            playerName = profile.name,
+            type = type,
+            amountInr = payoutInr,
+            depositDelta = 0.0,
+            winningsDelta = payoutInr,
+            bonusDelta = 0.0,
+            rakeInr = rakeInr,
+            bucket = "WINNINGS",
+            note = note,
+            gameType = gameType,
+            stakeInr = stakeInr,
+            pickLabel = pickLabel,
+            odds = odds,
+            payoutInr = payoutInr,
+            won = true
+        )
+    }
+
+    fun logCashLoss(stakeInr: Double, gameType: String, pickLabel: String) {
+        dbApi.logCashTransactionToMongo(
+            playerId = playerId,
+            playerName = profile.name,
+            type = "BET_SETTLED",
+            amountInr = 0.0,
+            depositDelta = 0.0,
+            winningsDelta = 0.0,
+            bonusDelta = 0.0,
+            rakeInr = 0.0,
+            bucket = "MIXED",
+            note = "Cash Bet Lost ($gameType • $pickLabel)",
+            gameType = gameType,
+            stakeInr = stakeInr,
+            pickLabel = pickLabel,
+            odds = 0.0,
+            payoutInr = 0.0,
+            won = false
+        )
+    }
 
     var showSettings by remember { mutableStateOf(false) }
     var showProfile by remember { mutableStateOf(false) }
@@ -204,6 +330,14 @@ private fun LudoCrownApp(
         dbApi.fetchLeaderboardFromMongo { list -> mongoLeaderboard = list }
     }
 
+    // Periodically pull REAL active room & live player counts (ZERO fake numbers!)
+    LaunchedEffect(Unit) {
+        while (true) {
+            dbApi.fetchActiveRooms { _, counts -> liveCounts = counts }
+            delay(10_000)
+        }
+    }
+
     // Periodically send live telemetry heartbeat to Web Admin Dashboard
     LaunchedEffect(cloudState.connected, profile.coins, profile.gamesWon) {
         if (cloudState.connected) {
@@ -213,7 +347,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "4.0.0"
+                version = "5.1.0"
             )
         }
     }
@@ -251,7 +385,9 @@ private fun LudoCrownApp(
                 destination == AppDestination.SEVEN_UP_DOWN ||
                 destination == AppDestination.TOURNAMENT ||
                 destination == AppDestination.SPECTATE_OR_REPLAY ||
-                destination == AppDestination.SUPER_ADMIN -> destination = AppDestination.MAIN_SHELL
+                destination == AppDestination.SUPER_ADMIN ||
+                destination == AppDestination.CASH_ARENA ||
+                destination == AppDestination.CASH_WALLET -> destination = AppDestination.MAIN_SHELL
             destination == AppDestination.LUDO_GAME -> {
                 lanManager.stopAll()
                 cloudVoice.stopAll()
@@ -277,6 +413,117 @@ private fun LudoCrownApp(
                 }
             }
 
+            AppDestination.CASH_ARENA -> {
+                CashArenaScreen(
+                    profile = profile,
+                    adminConfig = adminConfig,
+                    cloudManager = cloudManager,
+                    dbApi = dbApi,
+                    onOpenWallet = { destination = AppDestination.CASH_WALLET },
+                    onStartCashLudoMatch = { cfg ->
+                        val split = chargeCashStake(cfg.cashEntryInr, "MATCH_ENTRY", "Cash Ludo ${cfg.seats.size}P (${cfg.variant.label})")
+                        if (!split.ok) {
+                            toastMsg = split.error
+                            destination = AppDestination.CASH_WALLET
+                        } else {
+                            if (cfg.roomCode != null) cloudManager.joinRoomChannel(cfg.roomCode, profile.name)
+                            activeMatchConfig = cfg
+                            matchNonce++
+                            destination = AppDestination.LUDO_GAME
+                        }
+                    },
+                    onOpenLiveSideBetting = {
+                        spectateIsLive = true
+                        activeReplayRecord = null
+                        destination = AppDestination.SPECTATE_OR_REPLAY
+                    },
+                    onOpenCashSevenUpDown = {
+                        sevenUpStartCash = true
+                        destination = AppDestination.SEVEN_UP_DOWN
+                    },
+                    onOpenCashSnakes = {
+                        snakesStartCash = true
+                        destination = AppDestination.SNAKES_LADDERS
+                    },
+                    onOpenCashTournament = {
+                        tournamentIsCashCup = true
+                        destination = AppDestination.TOURNAMENT
+                    },
+                    onShowToast = { toastMsg = it },
+                    onBack = { destination = AppDestination.MAIN_SHELL }
+                )
+            }
+
+            AppDestination.CASH_WALLET -> {
+                CashWalletScreen(
+                    profile = profile,
+                    adminConfig = adminConfig,
+                    passbook = passbook,
+                    myDeposits = myDeposits,
+                    myWithdrawals = myWithdrawals,
+                    onRefreshWallet = { refreshMyRmg() },
+                    onSubmitDeposit = { amt, utr, upiApp, isTest ->
+                        dbApi.submitDeposit(playerId, profile.name, amt, utr, upiApp, isTest) { ok, msg, autoApproved, reqItem ->
+                            if (ok) {
+                                if (autoApproved) {
+                                    repo.creditCashDeposit(amt.toDouble())
+                                    rmgRepo.appendLocalTxn("DEPOSIT", amt.toDouble(), "DEPOSIT", "⚡ Instant Test Deposit ₹$amt")
+                                    sound.playCoinReward()
+                                } else {
+                                    rmgRepo.appendLocalTxn("DEPOSIT", amt.toDouble(), "DEPOSIT", "UPI UTR $utr (Pending Approval)", status = "PENDING")
+                                }
+                                reqItem?.let { rmgRepo.updateMyDeposits(listOf(it) + myDeposits) }
+                                refreshMyRmg()
+                            }
+                            toastMsg = msg
+                        }
+                    },
+                    onSubmitWithdrawal = { amt, method, upi, bankAcc, ifsc, holder ->
+                        if (profile.cashWinnings < amt) {
+                            toastMsg = "Insufficient Withdrawable Winnings!"
+                            return@CashWalletScreen
+                        }
+                        dbApi.submitWithdrawal(playerId, profile.name, amt, method, upi, bankAcc, ifsc, holder) { ok, msg, item ->
+                            if (ok) {
+                                repo.updateProfile { it.copy(cashWinnings = (it.cashWinnings - amt).coerceAtLeast(0.0)) }
+                                rmgRepo.appendLocalTxn("WITHDRAW", -amt.toDouble(), "WINNINGS", "Withdraw ₹$amt via $method (Pending)", status = "PENDING")
+                                item?.let { rmgRepo.updateMyWithdrawals(listOf(it) + myWithdrawals) }
+                                refreshMyRmg()
+                            }
+                            toastMsg = msg
+                        }
+                    },
+                    onSubmitKyc = { fullName, pan, aadhaar4, upi, bank, ifsc ->
+                        dbApi.submitKyc(playerId, profile.name, fullName, pan, aadhaar4, upi, bank, ifsc) { ok, msg ->
+                            if (ok) {
+                                repo.updateProfile {
+                                    it.copy(
+                                        kycStatus = "PENDING",
+                                        kycFullName = fullName,
+                                        kycPan = pan,
+                                        kycAadhaarLast4 = aadhaar4,
+                                        kycUpiId = upi
+                                    )
+                                }
+                            }
+                            toastMsg = msg
+                        }
+                    },
+                    onApplyReferral = { code ->
+                        dbApi.applyReferralCode(playerId, code, adminConfig.referralBonusInr) { ok, msg, bonus ->
+                            if (ok) {
+                                repo.updateProfile { it.copy(referredBy = code, cashBonus = it.cashBonus + bonus) }
+                                rmgRepo.appendLocalTxn("REFERRAL_BONUS", bonus, "BONUS", "🎁 Referral Bonus ($code)")
+                                sound.playCoinReward()
+                            }
+                            toastMsg = msg
+                        }
+                    },
+                    onShowToast = { toastMsg = it },
+                    onBack = { destination = AppDestination.MAIN_SHELL }
+                )
+            }
+
             AppDestination.SUPER_ADMIN -> {
                 SuperAdminConsoleScreen(
                     adminConfig = adminConfig,
@@ -284,6 +531,53 @@ private fun LudoCrownApp(
                     profile = profile,
                     friends = friends,
                     cloudState = cloudState,
+                    allDeposits = allAdminDeposits,
+                    allWithdrawals = allAdminWithdrawals,
+                    allKycs = allAdminKycs,
+                    rmgKpis = rmgKpis,
+                    onRefreshAdminRmg = { refreshAdminRmgQueues() },
+                    onAdminDepositAction = { reqId, targetPid, amt, action ->
+                        dbApi.processDepositAdmin(reqId, action) { ok ->
+                            if (ok) {
+                                cloudManager.publishCashSyncPush(targetPid, if (action == "APPROVE") "✅ Deposit ₹${amt.toInt()} Approved!" else "❌ Deposit Rejected")
+                                if (targetPid.equals(playerId, true) && action == "APPROVE") repo.creditCashDeposit(amt)
+                                refreshAdminRmgQueues()
+                                toastMsg = "📥 Deposit $action!"
+                            }
+                        }
+                    },
+                    onAdminWithdrawAction = { reqId, targetPid, amt, action ->
+                        val utr = "UPI${System.currentTimeMillis().toString().takeLast(8)}"
+                        dbApi.processWithdrawalAdmin(reqId, action, if (action == "APPROVE") utr else "") { ok ->
+                            if (ok) {
+                                cloudManager.publishCashSyncPush(targetPid, if (action == "APPROVE") "💸 Withdrawal ₹${amt.toInt()} Paid!" else "↩️ Withdrawal Refunded")
+                                if (targetPid.equals(playerId, true) && action == "REJECT") repo.creditCashWinnings(amt)
+                                refreshAdminRmgQueues()
+                                toastMsg = "💸 Withdrawal $action!"
+                            }
+                        }
+                    },
+                    onAdminKycAction = { targetPid, action ->
+                        dbApi.processKycAdmin(targetPid, action) { ok ->
+                            if (ok) {
+                                cloudManager.publishCashSyncPush(targetPid, if (action == "VERIFY") "🪪 KYC Verified!" else "❌ KYC Rejected")
+                                if (targetPid.equals(playerId, true)) repo.updateProfile { it.copy(kycStatus = if (action == "VERIFY") "VERIFIED" else "REJECTED") }
+                                refreshAdminRmgQueues()
+                                toastMsg = "🪪 KYC $action!"
+                            }
+                        }
+                    },
+                    onAdjustPlayerCash = { depD, winD, bonD ->
+                        if (depD != 0.0) repo.creditCashDeposit(depD)
+                        if (winD != 0.0) repo.creditCashWinnings(winD)
+                        if (bonD != 0.0) repo.creditCashBonus(bonD)
+                        val tot = depD + winD + bonD
+                        val bkt = when { winD != 0.0 -> "WINNINGS"; bonD != 0.0 -> "BONUS"; else -> "DEPOSIT" }
+                        rmgRepo.appendLocalTxn("ADMIN_ADJUST", tot, bkt, "🛡️ Super Admin INR Credit")
+                        dbApi.logCashTransactionToMongo(playerId, profile.name, "ADMIN_ADJUST", tot, depD, winD, bonD, 0.0, bkt, "In-App Super Admin Credit")
+                        adminRepo.logAudit("ANDROID", "CASH_ADJUST", "Dep +₹$depD, Win +₹$winD, Bon +₹$bonD")
+                        toastMsg = "💵 Credited ${RmgWalletMath.formatInr(tot)} to $bkt!"
+                    },
                     onUpdateConfig = { action, details, transform ->
                         adminRepo.updateConfig(action, details, source = "ANDROID", broadcastToCloud = true, transform = transform)
                         toastMsg = "🛡️ Applied & Synced: $action"
@@ -360,9 +654,9 @@ private fun LudoCrownApp(
                                 showStoreDeals = true
                             },
                             onMatchFinished = { won, rank, rawDelta, captures, sixes, opp ->
-                                val finalCoins = if (rawDelta > 0) (rawDelta * adminConfig.winRewardMultiplier).toInt() else rawDelta
+                                val finalCoins = if (cfg.isCashMatch) 0 else if (rawDelta > 0) (rawDelta * adminConfig.winRewardMultiplier).toInt() else rawDelta
                                 repo.recordMatchResult(
-                                    modeLabel = "${cfg.matchType.name} (${cfg.variant.label})",
+                                    modeLabel = (if (cfg.isCashMatch) "💵 CASH " else "") + "${cfg.matchType.name} (${cfg.variant.label})",
                                     won = won,
                                     rank = rank,
                                     playerCount = cfg.seats.size,
@@ -371,11 +665,36 @@ private fun LudoCrownApp(
                                     sixesRolled = sixes,
                                     opponentName = opp
                                 )
+                                // Real Money Cash Match Settlement!
+                                if (cfg.isCashMatch && cfg.matchType != MatchType.TOURNAMENT) {
+                                    val cashWon = when {
+                                        cfg.twoWinnersSplit && rank == 1 -> cfg.cashPrizePoolInr * 0.65
+                                        cfg.twoWinnersSplit && rank == 2 -> cfg.cashPrizePoolInr * 0.35
+                                        won -> cfg.cashPrizePoolInr
+                                        else -> 0.0
+                                    }
+                                    if (cashWon > 0.0) {
+                                        creditCashWin(
+                                            payoutInr = cashWon,
+                                            rakeInr = cfg.cashRakeInr,
+                                            stakeInr = cfg.cashEntryInr,
+                                            type = "MATCH_WIN",
+                                            gameType = "LUDO_CASH",
+                                            pickLabel = "${cfg.seats.size}P ${cfg.variant.label}",
+                                            odds = if (cfg.cashEntryInr > 0) cashWon / cfg.cashEntryInr else 1.8,
+                                            note = "🏆 Cash Ludo Win vs $opp (+${RmgWalletMath.formatInr(cashWon)})"
+                                        )
+                                        notifHelper.sendNotification("💵 Cash Ludo Victory!", "+${RmgWalletMath.formatInr(cashWon)} credited to Withdrawable Winnings!")
+                                        toastMsg = "💵 WON ${RmgWalletMath.formatInr(cashWon)} CASH!"
+                                    } else {
+                                        logCashLoss(cfg.cashEntryInr, "LUDO_CASH", "${cfg.seats.size}P ${cfg.variant.label}")
+                                    }
+                                }
                                 val av = GameCatalog.avatars.firstOrNull { it.id == profile.equippedAvatarId }?.emoji ?: "👑"
                                 dbApi.saveMatchToMongo(
-                                    playerId = profile.linkedEmail.ifBlank { profile.name },
+                                    playerId = playerId,
                                     playerName = profile.name,
-                                    modeLabel = "${cfg.matchType.name} (${cfg.variant.label})",
+                                    modeLabel = (if (cfg.isCashMatch) "CASH " else "") + "${cfg.matchType.name} (${cfg.variant.label})",
                                     won = won,
                                     rank = rank,
                                     coinsDelta = finalCoins,
@@ -393,12 +712,32 @@ private fun LudoCrownApp(
                                 if (won) {
                                     sound.speakCallout(if (profile.language == "हिन्दी") "बधाई हो! आप जीत गए!" else "Victory! You ruled the board!", profile.language)
                                 }
-                                if (cfg.matchType == MatchType.TOURNAMENT && won) {
-                                    tournamentRound = (cfg.tournamentRound + 1).coerceAtMost(3)
-                                    if (tournamentRound == 3) {
-                                        repo.addCoins(5000)
-                                        notifHelper.sendNotification("🏆 Crown Cup Champion!", "You won the 8-Player Tournament & earned +5,000 Coins!")
-                                        toastMsg = "🏆 TOURNAMENT CHAMPION! +5,000 🪙!"
+                                if (cfg.matchType == MatchType.TOURNAMENT) {
+                                    if (won) {
+                                        tournamentRound = (cfg.tournamentRound + 1).coerceAtMost(3)
+                                        if (tournamentRound == 3) {
+                                            if (cfg.isCashMatch) {
+                                                creditCashWin(
+                                                    payoutInr = cfg.cashPrizePoolInr,
+                                                    rakeInr = cfg.cashRakeInr,
+                                                    stakeInr = tournamentCashEntry.toDouble(),
+                                                    type = "TOURNAMENT_WIN",
+                                                    gameType = "TOURNAMENT_CASH",
+                                                    pickLabel = "8P Cash Cup Champion",
+                                                    odds = 7.2,
+                                                    note = "🏆 Cash Cup Champion! +${RmgWalletMath.formatInr(cfg.cashPrizePoolInr)}"
+                                                )
+                                                notifHelper.sendNotification("💵 CASH CUP CHAMPION!", "Won ${RmgWalletMath.formatInr(cfg.cashPrizePoolInr)} Withdrawable Cash!")
+                                                toastMsg = "🏆 CASH CUP CHAMPION! +${RmgWalletMath.formatInr(cfg.cashPrizePoolInr)}!"
+                                            } else {
+                                                repo.addCoins(5000)
+                                                notifHelper.sendNotification("🏆 Crown Cup Champion!", "You won the 8-Player Tournament & earned +5,000 Coins!")
+                                                toastMsg = "🏆 TOURNAMENT CHAMPION! +5,000 🪙!"
+                                            }
+                                        }
+                                    } else if (cfg.isCashMatch) {
+                                        logCashLoss(tournamentCashEntry.toDouble(), "TOURNAMENT_CASH", "Knocked out R${cfg.tournamentRound + 1}")
+                                        tournamentRound = 0
                                     }
                                 }
                             },
@@ -409,7 +748,17 @@ private fun LudoCrownApp(
                                     showInterstitial = true
                                 }
                             },
-                            onRematch = { matchNonce++ }
+                            onRematch = {
+                                if (cfg.isCashMatch && cfg.cashEntryInr > 0) {
+                                    val split = chargeCashStake(cfg.cashEntryInr, "MATCH_ENTRY", "Cash Rematch ₹${cfg.cashEntryInr.toInt()}")
+                                    if (!split.ok) {
+                                        toastMsg = split.error
+                                        destination = AppDestination.CASH_WALLET
+                                        return@LudoGameScreen
+                                    }
+                                }
+                                matchNonce++
+                            }
                         )
                     }
                 }
@@ -418,6 +767,8 @@ private fun LudoCrownApp(
             AppDestination.SNAKES_LADDERS -> {
                 SnakesLaddersScreen(
                     profile = profile,
+                    adminConfig = adminConfig,
+                    startInCashMode = snakesStartCash,
                     sound = sound,
                     cloudManager = cloudManager,
                     onWinReward = { coins ->
@@ -425,29 +776,60 @@ private fun LudoCrownApp(
                         repo.addCoins(boosted)
                         toastMsg = "🏆 Snakes & Ladders Win! +$boosted 🪙"
                     },
-                    onBack = { destination = AppDestination.MAIN_SHELL }
+                    onCashEntry = { stake -> chargeCashStake(stake, "MATCH_ENTRY", "Cash Snakes & Ladders (₹${stake.toInt()})") },
+                    onCashWinReward = { prize, rake, stake ->
+                        creditCashWin(prize, rake, stake, "MATCH_WIN", "SNAKES_CASH", "Snakes & Ladders", prize / stake.coerceAtLeast(1.0), "🐍 Snakes Cash Win (+${RmgWalletMath.formatInr(prize)})")
+                        toastMsg = "🐍 CASH SNAKES WIN! +${RmgWalletMath.formatInr(prize)}!"
+                    },
+                    onCashLossLog = { stake -> logCashLoss(stake, "SNAKES_CASH", "Snakes Table") },
+                    onOpenWallet = { destination = AppDestination.CASH_WALLET },
+                    onShowToast = { toastMsg = it },
+                    onBack = { snakesStartCash = false; destination = AppDestination.MAIN_SHELL }
                 )
             }
 
             AppDestination.SEVEN_UP_DOWN -> {
                 SevenUpDownScreen(
                     profile = profile,
+                    adminConfig = adminConfig,
+                    startInCashMode = sevenUpStartCash,
                     sound = sound,
                     onCoinsDelta = { delta -> repo.addCoins(delta) },
-                    onBack = { destination = AppDestination.MAIN_SHELL }
+                    onCashBetEntry = { stake -> chargeCashStake(stake, "SIDE_BET_ENTRY", "7 Up Down Cash Bet ₹${stake.toInt()}") },
+                    onCashBetWin = { payout, rake, stake, pick, odds ->
+                        creditCashWin(payout, rake, stake, "SIDE_BET_WIN", "SEVEN_UP_CASH", pick, odds, "🎲 7 Up Down Win ($pick @ ${odds}X)")
+                    },
+                    onCashBetLoss = { stake, pick -> logCashLoss(stake, "SEVEN_UP_CASH", pick) },
+                    onOpenWallet = { destination = AppDestination.CASH_WALLET },
+                    onShowToast = { toastMsg = it },
+                    onBack = { sevenUpStartCash = false; destination = AppDestination.MAIN_SHELL }
                 )
             }
 
             AppDestination.TOURNAMENT -> {
                 TournamentScreen(
                     profile = profile,
+                    adminConfig = adminConfig,
                     currentRound = tournamentRound,
+                    isCashCup = tournamentIsCashCup,
+                    cashCupEntryInr = tournamentCashEntry,
+                    onToggleCashCup = { tournamentIsCashCup = it },
+                    onSelectCashEntry = { tournamentCashEntry = it },
                     onPlayRound = { cfg ->
+                        if (cfg.isCashMatch && cfg.cashEntryInr > 0) {
+                            val split = chargeCashStake(cfg.cashEntryInr, "TOURNAMENT_ENTRY", "Cash Cup 8P Entry (₹${cfg.cashEntryInr.toInt()})")
+                            if (!split.ok) {
+                                toastMsg = split.error
+                                destination = AppDestination.CASH_WALLET
+                                return@TournamentScreen
+                            }
+                        }
                         activeMatchConfig = cfg
                         matchNonce++
                         destination = AppDestination.LUDO_GAME
                     },
                     onResetTournament = { tournamentRound = 0 },
+                    onOpenWallet = { destination = AppDestination.CASH_WALLET },
                     onBack = { destination = AppDestination.MAIN_SHELL }
                 )
             }
@@ -456,7 +838,22 @@ private fun LudoCrownApp(
                 ReplayAndSpectateScreen(
                     isLiveSpectate = spectateIsLive,
                     replayRecord = activeReplayRecord,
+                    profile = profile,
+                    adminConfig = adminConfig,
+                    cloudManager = cloudManager,
+                    dbApi = dbApi,
                     sound = sound,
+                    onPlaceSideBet = { stake -> chargeCashStake(stake, "SIDE_BET_ENTRY", "Live Match Side-Bet ₹${stake.toInt()}") },
+                    onSettleSideBetWin = { payout, rake, stake, colorName, odds ->
+                        creditCashWin(payout, rake, stake, "SIDE_BET_WIN", "SIDE_BET", colorName, odds, "🔥 Live Side-Bet Win on $colorName @ ${odds}X")
+                    },
+                    onSettleSideBetLoss = { stake, colorName -> logCashLoss(stake, "SIDE_BET", colorName) },
+                    onOpenWallet = { destination = AppDestination.CASH_WALLET },
+                    onStartRealMatch = {
+                        destination = AppDestination.MAIN_SHELL
+                        activeSetupModal = ActiveSetupModal.ONLINE
+                    },
+                    onShowToast = { toastMsg = it },
                     onBack = { destination = AppDestination.MAIN_SHELL }
                 )
             }
@@ -471,9 +868,10 @@ private fun LudoCrownApp(
                         onMailClick = {
                             sound.playButtonClick()
                             repo.updateProfile { it.copy(unreadMailCount = 0) }
-                            notifHelper.sendNotification("👑 Ludo Crown Live Ops", "Super Admin v4.0 + Cloud Sync Active!")
-                            toastMsg = "📬 Super Admin v4.0 + Global Cloud Ready!"
+                            notifHelper.sendNotification("👑 Ludo Crown v5.0 RMG", "Real Money Cash Arena + 3-Bucket UPI Wallet Active!")
+                            toastMsg = "📬 Ludo Crown v5.0 Real Money Suite Active!"
                         },
+                        onCashWalletClick = { sound.playButtonClick(); destination = AppDestination.CASH_WALLET },
                         onDiamondsClick = { sound.playButtonClick(); focusStoreSku = null; showStoreDeals = true },
                         onCoinsClick = { sound.playButtonClick(); focusStoreSku = null; showStoreDeals = true },
                         onCartClick = { sound.playButtonClick(); focusStoreSku = null; showStoreDeals = true }
@@ -502,12 +900,17 @@ private fun LudoCrownApp(
                         when (selectedTab) {
                             BottomTab.HOME -> HomeLobbyContent(
                                 profile = profile,
+                                liveCounts = liveCounts,
                                 onOnlineClick = {
                                     if (!adminConfig.featureOnline) { toastMsg = "🚧 Online Mode disabled by Admin"; return@HomeLobbyContent }
                                     sound.playButtonClick(); activeSetupModal = ActiveSetupModal.ONLINE
                                 },
                                 onTeamUpClick = { sound.playButtonClick(); activeSetupModal = ActiveSetupModal.TEAM_UP },
                                 onFriendsClick = { sound.playButtonClick(); activeSetupModal = ActiveSetupModal.FRIENDS },
+                                onCashArenaClick = {
+                                    if (!adminConfig.rmgEnabled) { toastMsg = "🚧 Cash Betting paused by Admin"; return@HomeLobbyContent }
+                                    sound.playButtonClick(); destination = AppDestination.CASH_ARENA
+                                },
                                 onComputerClick = { sound.playButtonClick(); activeSetupModal = ActiveSetupModal.COMPUTER },
                                 onPassNPlayClick = { sound.playButtonClick(); activeSetupModal = ActiveSetupModal.PASS_N_PLAY },
                                 onSevenUpDownClick = {
@@ -628,18 +1031,8 @@ private fun LudoCrownApp(
                                     toastMsg = "🤝 Added $name to Friends!"
                                 },
                                 onChallengeFriend = { friend ->
-                                    val seats = listOf(
-                                        PlayerSeatConfig(LudoColor.BLUE, profile.name, isBot = false),
-                                        PlayerSeatConfig(LudoColor.GREEN, friend.name, isBot = true)
-                                    )
-                                    activeMatchConfig = GameLaunchConfig(
-                                        matchType = MatchType.FRIENDS,
-                                        variant = LudoRuleVariant.CLASSIC,
-                                        seats = seats,
-                                        prizePool = 500
-                                    )
-                                    matchNonce++
-                                    destination = AppDestination.LUDO_GAME
+                                    activeSetupModal = ActiveSetupModal.FRIENDS
+                                    toastMsg = "🤝 Create a Real Room & share code with ${friend.name}!"
                                 }
                             )
                         }
@@ -685,8 +1078,10 @@ private fun LudoCrownApp(
                 ModeSetupOverlay(
                     activeModal = activeSetupModal,
                     profile = profile,
+                    adminConfig = adminConfig,
                     lanManager = lanManager,
                     cloudManager = cloudManager,
+                    dbApi = dbApi,
                     onDismiss = { activeSetupModal = ActiveSetupModal.NONE },
                     onSelectThemeClick = {
                         activeSetupModal = ActiveSetupModal.NONE
