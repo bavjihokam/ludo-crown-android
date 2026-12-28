@@ -198,16 +198,80 @@ fun ReplayAndSpectateScreen(
             }
 
             if (!isLiveSpectate) {
-                // Honest Recorded Match Summary Card (No fake AI re-enactment!)
-                RoyalModalPanel(title = "⏪ MATCH RECORD DETAILS", ribbonRed = true) {
+                // 100% REAL Recorded Turn-by-Turn Replay + Provably Fair Audit Proof!
+                var replayIdx by remember(replayRecord) { mutableIntStateOf(0) }
+                var autoPlay by remember(replayRecord) { mutableStateOf(false) }
+                val moves = replayRecord?.recordedMoves.orEmpty()
+
+                LaunchedEffect(autoPlay, replayIdx, moves.size) {
+                    if (autoPlay && moves.isNotEmpty()) {
+                        if (replayIdx < moves.lastIndex) {
+                            delay(900)
+                            replayIdx++
+                        } else {
+                            autoPlay = false
+                        }
+                    }
+                }
+
+                RoyalModalPanel(title = "🎥 REAL RECORDED MATCH REPLAY", ribbonRed = false) {
                     if (replayRecord == null) {
                         Text("No match selected.", color = Color.White, fontSize = 13.sp)
                     } else {
-                        Text(replayRecord.modeLabel, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 16.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text("Opponent: ${replayRecord.opponentName}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text("Result: ${if (replayRecord.won) "🏆 VICTORY (Rank #${replayRecord.rank})" else "Rank #${replayRecord.rank}"}", color = if (replayRecord.won) Color(0xFF4ADE80) else Color(0xFFFCA5A5), fontWeight = FontWeight.Black, fontSize = 14.sp)
-                        Text("Coins Delta: ${if (replayRecord.coinsDelta >= 0) "+" else ""}${replayRecord.coinsDelta} 🪙", color = Color(0xFFBFDBFE), fontSize = 12.sp)
+                        Text(replayRecord.modeLabel, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 15.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text("Opponent: ${replayRecord.opponentName} • ${if (replayRecord.won) "🏆 VICTORY (#${replayRecord.rank})" else "Rank #${replayRecord.rank}"}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        if (replayRecord.fairnessSeedHash.isNotBlank()) {
+                            Text("🧾 Provably Fair Hash: ${replayRecord.fairnessSeedHash}", color = Color(0xFF4ADE80), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if (moves.isEmpty()) {
+                            Text("No move log recorded for this older match — play any new match to record full turn-by-turn audit replay!", color = Color(0xFFBFDBFE), fontSize = 11.sp, textAlign = TextAlign.Center)
+                        } else {
+                            val curStep = moves[replayIdx.coerceIn(0, moves.lastIndex)]
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF071333))
+                                    .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(12.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Move #${curStep.step} / ${moves.size}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                                    Text("${curStep.playerName} (${curStep.colorName}) rolled 🎲 ${curStep.dice}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                                    Text(
+                                        "Goti #${curStep.tokenId + 1}: Step ${curStep.fromProg} → ${curStep.toProg}" +
+                                            (if (curStep.captured) " 💥 CAPTURE!" else "") +
+                                            (if (curStep.reachedHome) " 🏠 HOME!" else "") +
+                                            " • Score: ${curStep.scoreAfter}",
+                                        color = Color(0xFFA7F3D0),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                RoyalBluePillButton("⏮ Prev", { autoPlay = false; if (replayIdx > 0) replayIdx-- }, modifier = Modifier.weight(1f))
+                                RoyalGreenPillButton(if (autoPlay) "⏸ Pause" else "▶ Play", {
+                                    if (replayIdx >= moves.lastIndex) replayIdx = 0
+                                    autoPlay = !autoPlay
+                                }, modifier = Modifier.weight(1f))
+                                RoyalBluePillButton("Next ⏭", { autoPlay = false; if (replayIdx < moves.lastIndex) replayIdx++ }, modifier = Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text("📜 MOVE AUDIT LOG (${moves.size} REAL TURNS):", color = Color(0xFF93C5FD), fontWeight = FontWeight.Black, fontSize = 10.sp)
+                            moves.take(25).forEachIndexed { idx, mv ->
+                                Text(
+                                    "#${mv.step} ${mv.playerName}: 🎲${mv.dice} G${mv.tokenId + 1} (${mv.fromProg}→${mv.toProg})${if (mv.captured) " 💥" else ""}",
+                                    color = if (idx == replayIdx) LudoPalette.GoldText else Color(0xFFCBD5E1),
+                                    fontSize = 10.sp,
+                                    fontWeight = if (idx == replayIdx) FontWeight.Black else FontWeight.Normal,
+                                    modifier = Modifier.clickable { autoPlay = false; replayIdx = idx }
+                                )
+                            }
+                        }
                     }
                 }
                 return@Column

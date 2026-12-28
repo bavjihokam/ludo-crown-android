@@ -75,6 +75,76 @@ data class MatchRecoveryPayload(
     val disconnectedSeats: List<Int> = emptyList()
 )
 
+// ==================== v7.0 ENTERPRISE MODELS ====================
+
+data class RecordedMoveStep(
+    val step: Int,
+    val seatIndex: Int,
+    val colorName: String,
+    val playerName: String,
+    val dice: Int,
+    val tokenId: Int,
+    val fromProg: Int,
+    val toProg: Int,
+    val captured: Boolean = false,
+    val reachedHome: Boolean = false,
+    val scoreAfter: Int = 0
+)
+
+data class ScratchCardItem(
+    val cardId: String,
+    val reason: String,
+    val rewardType: String, // CASH_BONUS | COINS | DIAMONDS
+    val amount: Int,
+    val scratched: Boolean
+)
+
+data class LifafaItem(
+    val code: String,
+    val creatorName: String,
+    val rewardType: String, // CASH_BONUS | COINS
+    val totalAmount: Int,
+    val perClaim: Int,
+    val maxClaims: Int,
+    val claimedCount: Int,
+    val claimedByMe: Boolean,
+    val note: String
+)
+
+data class ClubMemberItem(
+    val playerId: String,
+    val playerName: String,
+    val role: String,
+    val contribution: Int
+)
+
+data class ClubItem(
+    val clubId: String,
+    val name: String,
+    val tag: String,
+    val emblem: String,
+    val leaderName: String,
+    val warPoints: Int,
+    val maxMembers: Int,
+    val members: List<ClubMemberItem>
+)
+
+data class ClubChatMsg(
+    val msgId: String,
+    val playerName: String,
+    val text: String,
+    val createdAt: String
+)
+
+data class AffiliateStats(
+    val referralCode: String = "",
+    val commissionRatePct: Int = 15,
+    val totalEarnedInr: Double = 0.0,
+    val claimableInr: Double = 0.0,
+    val referredCount: Int = 0,
+    val recentLogs: List<String> = emptyList()
+)
+
 object VersionChecker {
     fun compareSemVer(a: String, b: String): Int {
         val pa = a.trim().removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }

@@ -790,6 +790,8 @@ private fun ComputerSetupFlow(
                     Spacer(Modifier.height(8.dp))
                     RadioPillOption("Supreme Score (4-Min Timed)  ⏱️", variant == LudoRuleVariant.SUPREME, { variant = LudoRuleVariant.SUPREME }, Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
+                    RadioPillOption("Turbo 24-Moves  ⚡", variant == LudoRuleVariant.TURBO, { variant = LudoRuleVariant.TURBO }, Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
                     RadioPillOption("Popular (Power-Ups)  🛡️", variant == LudoRuleVariant.POPULAR, { variant = LudoRuleVariant.POPULAR }, Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     RadioPillOption("Rush Mode  ⚡", variant == LudoRuleVariant.RUSH, { variant = LudoRuleVariant.RUSH }, Modifier.fillMaxWidth())

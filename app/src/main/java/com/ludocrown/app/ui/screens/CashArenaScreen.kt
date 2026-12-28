@@ -154,7 +154,7 @@ fun CashArenaScreen(
                                 type = "text/plain"
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "Challenge me in Ludo Crown REAL CASH Ludo! 💵🎲\nEntry: ₹${room.cashEntryInr.toInt()} → Win ${RmgWalletMath.formatInr(room.cashPrizePoolInr)}\nRoom Code: ${room.roomCode}\nOpen Ludo Crown → Cash Bet → Private ₹ → Join → ${room.roomCode}"
+                                    "Challenge me in Ludo Crown REAL CASH Ludo! 💵🎲\nEntry: ₹${room.cashEntryInr.toInt()} → Win ${RmgWalletMath.formatInr(room.cashPrizePoolInr)}\nTap to Auto-Join: https://ludo-crown-admin.vercel.app/join/${room.roomCode}\nRoom Code: ${room.roomCode}"
                                 )
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "Share Cash Challenge"))
@@ -380,9 +380,9 @@ fun CashArenaScreen(
                             }
                         }
 
-                        // Format Selector (includes Zupee-Style Supreme Score Cash Mode!)
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf("⏱️ 1v1 Supreme", "1v1 Classic", "1v1 Quick", "4P Supreme", "4P 2-Win").forEachIndexed { idx, lbl ->
+                        // Format Selector (includes Zupee-Style Turbo 24-Moves & Supreme Score Cash Modes!)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("⚡ Turbo 24M", "⏱️ Supreme", "1v1 Classic", "4P Supreme", "4P 2-Win").forEachIndexed { idx, lbl ->
                                 val sel = formatIdx == idx
                                 Box(
                                     modifier = Modifier
@@ -401,8 +401,8 @@ fun CashArenaScreen(
 
                         val pCount = if (formatIdx <= 2) 2 else 4
                         val variant = when (formatIdx) {
-                            0, 3 -> LudoRuleVariant.SUPREME
-                            2 -> LudoRuleVariant.QUICK
+                            0 -> LudoRuleVariant.TURBO
+                            1, 3 -> LudoRuleVariant.SUPREME
                             else -> LudoRuleVariant.CLASSIC
                         }
                         val twoWin = formatIdx == 4

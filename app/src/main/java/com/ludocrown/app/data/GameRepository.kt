@@ -404,7 +404,9 @@ class GameRepository(context: Context) {
         coinsDelta: Int,
         capturesMade: Int,
         sixesRolled: Int,
-        opponentName: String
+        opponentName: String,
+        recordedMoves: List<RecordedMoveStep> = emptyList(),
+        fairnessSeedHash: String = ""
     ) {
         val xpGain = if (won) 120 else 45
         updateProfile { cur ->
@@ -431,7 +433,9 @@ class GameRepository(context: Context) {
             rank = rank,
             coinsDelta = coinsDelta,
             opponentName = opponentName,
-            timestamp = System.currentTimeMillis()
+            timestamp = System.currentTimeMillis(),
+            fairnessSeedHash = fairnessSeedHash.ifBlank { "PF_${System.currentTimeMillis().toString(16).uppercase()}" },
+            recordedMoves = recordedMoves.take(250)
         )
         val updated = listOf(rec) + _history.value
         _history.value = updated

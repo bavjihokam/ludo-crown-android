@@ -8,6 +8,7 @@ enum class LudoRuleVariant(val label: String, val desc: String) {
     CLASSIC("Classic", "All 4 tokens must reach home. Roll 6 to exit yard."),
     POPULAR("Popular", "Classic Ludo + Dice Re-Roll & Shield Power-Ups using Diamonds!"),
     SUPREME("Supreme Score", "Zupee-style! All 4 tokens open, +1/step, +56 capture/home, top score in 4 min wins!"),
+    TURBO("Turbo 24-Moves", "Zupee Turbo! All 4 tokens open, exact 24 moves each, +1/step, +56 capture/home, top score wins!"),
     RUSH("Rush Mode", "Fast 10s turns! Start 1 token out, 2 tokens home or 3-min top score wins."),
     QUICK("Quick", "Start 1 token out! First to get 2 tokens home wins fast."),
     MASK("Mask Mode", "Mystery Masked opponents! Identities stay hidden until podium reveal.")
@@ -158,7 +159,9 @@ data class MatchRecord(
     val rank: Int,
     val coinsDelta: Int,
     val opponentName: String,
-    val timestamp: Long
+    val timestamp: Long,
+    val fairnessSeedHash: String = "",
+    val recordedMoves: List<RecordedMoveStep> = emptyList()
 )
 
 data class FriendEntry(
@@ -251,11 +254,12 @@ data class PlayerProfile(
     val referredBy: String = "",
     val referralCount: Int = 0,
     val referralEarningsInr: Double = 0.0,
-    // v6.0 Pro Identity & VIP Loyalty
+    // v6.0 Pro Identity & VIP Loyalty + v7.0 Responsible Gaming Cap
     val userCode: String = "",
     val vipTier: String = "BRONZE",
     val vipCashbackPct: Int = 0,
-    val lifetimeWagerInr: Double = 0.0
+    val lifetimeWagerInr: Double = 0.0,
+    val dailyDepositLimitInr: Int = 0
 ) {
     val totalCashInr: Double
         get() = (cashDeposit + cashWinnings + cashBonus).coerceAtLeast(0.0)

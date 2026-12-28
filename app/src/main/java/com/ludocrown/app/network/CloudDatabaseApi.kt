@@ -144,6 +144,7 @@ class CloudDatabaseApi(context: Context) {
                     put("cashBonus", profile.cashBonus)
                     put("kycStatus", profile.kycStatus)
                     put("referralCode", profile.referralCode)
+                    put("dailyDepositLimitInr", profile.dailyDepositLimitInr)
                     if (appliedGrantIds.isNotEmpty()) {
                         val arr = org.json.JSONArray()
                         appliedGrantIds.forEach { arr.put(it) }
@@ -286,14 +287,35 @@ class CloudDatabaseApi(context: Context) {
         coinsDelta: Int,
         captures: Int,
         sixes: Int,
-        opponentName: String
+        opponentName: String,
+        roomCode: String = "",
+        moveLog: List<RecordedMoveStep> = emptyList()
     ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
+                val logArr = org.json.JSONArray()
+                moveLog.take(300).forEach { m ->
+                    logArr.put(
+                        JSONObject().apply {
+                            put("step", m.step)
+                            put("seat", m.seatIndex)
+                            put("color", m.colorName)
+                            put("name", m.playerName)
+                            put("dice", m.dice)
+                            put("tokenId", m.tokenId)
+                            put("fromProg", m.fromProg)
+                            put("toProg", m.toProg)
+                            put("captured", m.captured)
+                            put("reachedHome", m.reachedHome)
+                            put("score", m.scoreAfter)
+                        }
+                    )
+                }
                 val body = JSONObject().apply {
                     put("playerId", playerId)
                     put("playerName", playerName)
+                    put("roomCode", roomCode)
                     put("modeLabel", modeLabel)
                     put("won", won)
                     put("rank", rank)
@@ -301,6 +323,7 @@ class CloudDatabaseApi(context: Context) {
                     put("captures", captures)
                     put("sixes", sixes)
                     put("opponentName", opponentName)
+                    put("moveLog", logArr)
                 }
                 val req = Request.Builder()
                     .url("$base/api/matches")
@@ -1902,6 +1925,251 @@ class CloudDatabaseApi(context: Context) {
                 }
             } catch (_: Exception) {
             }
+        }
+    }
+
+    // ==================== v7.0 ENTERPRISE APIs: SCRATCH CARDS, LIFAFA, CLUBS, AFFILIATE ====================
+
+    fun fetchRewardsMongo(playerId: String, onLoaded: (List<ScratchCardItem>, List<LifafaItem>) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/rewards?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val root = JSONObject(resp.body?.string() ?: "{}")
+                        val cards = mutableListOf<ScratchCardItem>()
+                        root.optJSONArray("scratchCards")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                cards.add(
+                                    ScratchCardItem(
+                                        cardId = o.optString("cardId"),
+                                        reason = o.optString("reason", "Royal Reward"),
+                                        rewardType = o.optString("rewardType", "CASH_BONUS"),
+                                        amount = o.optInt("amount", 10),
+                                        scratched = o.optBoolean("scratched", false)
+                                    )
+                                )
+                            }
+                        }
+                        val lfs = mutableListOf<LifafaItem>()
+                        root.optJSONArray("lifafas")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                lfs.add(
+                                    LifafaItem(
+                                        code = o.optString("code"),
+                                        creatorName = o.optString("creatorName", "Admin"),
+                                        rewardType = o.optString("rewardType", "CASH_BONUS"),
+                                        totalAmount = o.optInt("totalAmount", 100),
+                                        perClaim = o.optInt("perClaim", 20),
+                                        maxClaims = o.optInt("maxClaims", 5),
+                                        claimedCount = o.optInt("claimedCount", 0),
+                                        claimedByMe = o.optBoolean("claimedByMe", false),
+                                        note = o.optString("note", "Lucky Lifafa")
+                                    )
+                                )
+                            }
+                        }
+                        onLoaded(cards, lfs)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun issueScratchCardMongo(playerId: String, playerName: String, reason: String) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "ISSUE_SCRATCH")
+                    put("playerId", playerId)
+                    put("playerName", playerName)
+                    put("reason", reason)
+                }
+                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun claimScratchCardMongo(cardId: String, playerId: String, onDone: (Boolean, String, Int) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "CLAIM_SCRATCH")
+                    put("cardId", cardId)
+                    put("playerId", playerId)
+                }
+                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        val c = root.optJSONObject("card")
+                        onDone(true, c?.optString("rewardType", "CASH_BONUS") ?: "CASH_BONUS", c?.optInt("amount", 0) ?: 0)
+                    } else onDone(false, root.optString("error", "Already claimed"), 0)
+                }
+            } catch (_: Exception) { onDone(false, "Offline", 0) }
+        }
+    }
+
+    fun createLifafaMongo(creatorId: String, creatorName: String, rewardType: String, totalAmount: Int, maxClaims: Int, note: String, onDone: (Boolean, String) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "CREATE_LIFAFA")
+                    put("creatorId", creatorId)
+                    put("creatorName", creatorName)
+                    put("rewardType", rewardType)
+                    put("totalAmount", totalAmount)
+                    put("maxClaims", maxClaims)
+                    put("note", note)
+                }
+                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        onDone(true, "🧧 Lifafa ${root.optJSONObject("lifafa")?.optString("code")} Dropped!")
+                    } else onDone(false, root.optString("error", "Failed"))
+                }
+            } catch (_: Exception) { onDone(false, "Offline") }
+        }
+    }
+
+    fun claimLifafaMongo(code: String, playerId: String, playerName: String, onDone: (Boolean, String, String, Int) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "CLAIM_LIFAFA")
+                    put("code", code)
+                    put("playerId", playerId)
+                    put("playerName", playerName)
+                }
+                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        onDone(true, root.optString("message", "Claimed!"), root.optString("rewardType", "CASH_BONUS"), root.optInt("amount", 0))
+                    } else onDone(false, root.optString("error", "Invalid Lifafa"), "", 0)
+                }
+            } catch (_: Exception) { onDone(false, "Offline", "", 0) }
+        }
+    }
+
+    fun fetchClubsMongo(playerId: String, onLoaded: (List<ClubItem>, ClubItem?, List<ClubChatMsg>) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/clubs?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val root = JSONObject(resp.body?.string() ?: "{}")
+                        fun parseClub(o: JSONObject): ClubItem {
+                            val mems = mutableListOf<ClubMemberItem>()
+                            o.optJSONArray("members")?.let { arr ->
+                                for (j in 0 until arr.length()) {
+                                    val mo = arr.getJSONObject(j)
+                                    mems.add(ClubMemberItem(mo.optString("playerId"), mo.optString("playerName"), mo.optString("role", "MEMBER"), mo.optInt("contribution", 0)))
+                                }
+                            }
+                            return ClubItem(
+                                clubId = o.optString("clubId"),
+                                name = o.optString("name"),
+                                tag = o.optString("tag"),
+                                emblem = o.optString("emblem", "👑"),
+                                leaderName = o.optString("leaderName"),
+                                warPoints = o.optInt("warPoints", 0),
+                                maxMembers = o.optInt("maxMembers", 30),
+                                members = mems
+                            )
+                        }
+                        val all = mutableListOf<ClubItem>()
+                        root.optJSONArray("clubs")?.let { arr -> for (i in 0 until arr.length()) all.add(parseClub(arr.getJSONObject(i))) }
+                        val mine = root.optJSONObject("myClub")?.let { parseClub(it) }
+                        val msgs = mutableListOf<ClubChatMsg>()
+                        root.optJSONArray("myClubMessages")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                val mo = arr.getJSONObject(i)
+                                msgs.add(ClubChatMsg(mo.optString("msgId"), mo.optString("playerName"), mo.optString("text"), mo.optString("createdAt").take(16).replace("T", " ")))
+                            }
+                        }
+                        onLoaded(all, mine, msgs)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun clubActionMongo(payload: JSONObject, onDone: (Boolean, String) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/clubs").post(payload.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) onDone(true, root.optString("message", "Done!"))
+                    else onDone(false, root.optString("error", "Club action failed"))
+                }
+            } catch (_: Exception) { onDone(false, "Offline") }
+        }
+    }
+
+    fun fetchAffiliateMongo(playerId: String, onLoaded: (AffiliateStats) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/affiliate?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val ag = JSONObject(resp.body?.string() ?: "{}").optJSONObject("agent") ?: return@use
+                        val logs = mutableListOf<String>()
+                        ag.optJSONArray("commissions")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                val co = arr.getJSONObject(i)
+                                logs.add("${co.optString("fromPlayerName")} (${co.optString("roomCode")}): +₹${co.optDouble("commissionInr", 0.0)} (${co.optInt("ratePct", 15)}%)")
+                            }
+                        }
+                        onLoaded(
+                            AffiliateStats(
+                                referralCode = ag.optString("referralCode"),
+                                commissionRatePct = ag.optInt("commissionRatePct", 15),
+                                totalEarnedInr = ag.optDouble("totalEarnedInr", 0.0),
+                                claimableInr = ag.optDouble("claimableInr", 0.0),
+                                referredCount = ag.optInt("referredCount", 0),
+                                recentLogs = logs
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun claimAffiliateCommissionMongo(playerId: String, onDone: (Boolean, String, Double) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "CLAIM_TO_WINNINGS")
+                    put("playerId", playerId)
+                }
+                val req = Request.Builder().url("$base/api/affiliate").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        onDone(true, root.optString("message", "Claimed!"), root.optDouble("claimedInr", 0.0))
+                    } else onDone(false, root.optString("error", "Cannot claim"), 0.0)
+                }
+            } catch (_: Exception) { onDone(false, "Offline", 0.0) }
         }
     }
 

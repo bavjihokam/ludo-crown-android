@@ -104,8 +104,13 @@ data class AdminLiveConfig(
     val latestAppVersion: String = "6.0.0",
     val forceUpdateEnabled: Boolean = false,
     val apkDownloadUrl: String = "https://github.com/bavjihokam/ludo-crown-android/releases/latest",
-    val updateReleaseNotes: String = "Ludo Crown v6.0 Pro: Real Login, Supreme Score Mode, Live Chat, Support Desk & Live Tournaments!",
-    val vipCashbackEnabled: Boolean = true
+    val updateReleaseNotes: String = "Ludo Crown v7.0 Enterprise: Turbo 24-Moves, Scratch Cards, Lucky Lifafa, Clubs & Clan Wars, Lifetime Affiliate, Real Replay & Deep-Links!",
+    val vipCashbackEnabled: Boolean = true,
+    // v7.0 Enterprise Compliance & Affiliate Controls
+    val tdsEnabled: Boolean = false,
+    val tdsPercent: Int = 30,
+    val defaultAffiliatePercent: Int = 15,
+    val turboMovesPerPlayer: Int = 24
 )
 
 class AdminRepository(context: Context) {

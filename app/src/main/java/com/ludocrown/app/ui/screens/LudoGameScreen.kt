@@ -73,9 +73,10 @@ fun LudoGameScreen(
     onClearRecovery: (roomCode: String) -> Unit = {},
     onSpendDiamonds: (Int) -> Boolean,
     onRemoveAdsClick: () -> Unit,
-    onMatchFinished: (won: Boolean, rank: Int, coinsDelta: Int, captures: Int, sixes: Int, opponentName: String) -> Unit,
+    onMatchFinished: (won: Boolean, rank: Int, coinsDelta: Int, captures: Int, sixes: Int, opponentName: String, moves: List<RecordedMoveStep>) -> Unit,
     onExitToHome: () -> Unit,
-    onRematch: () -> Unit
+    onRematch: () -> Unit,
+    onDoubleRematch: () -> Unit = onRematch
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -113,6 +114,30 @@ fun LudoGameScreen(
     var floatingReaction by remember { mutableStateOf<Pair<String, String>?>(null) }
     var captureFlashText by remember { mutableStateOf<String?>(null) }
     var resultRecorded by remember(config) { mutableStateOf(false) }
+    val recordedMoves = remember(config) { mutableStateListOf<RecordedMoveStep>() }
+
+    fun logRealMove(before: MatchState, tokenId: Int, after: MatchState, effect: MoveEffect) {
+        val seat = before.controllingSeatForMove
+        val bp = before.players.getOrNull(seat) ?: return
+        val ap = after.players.getOrNull(seat) ?: return
+        val fromP = bp.tokens.firstOrNull { it.id == tokenId }?.progress ?: -1
+        val toP = ap.tokens.firstOrNull { it.id == tokenId }?.progress ?: fromP
+        recordedMoves.add(
+            RecordedMoveStep(
+                step = recordedMoves.size + 1,
+                seatIndex = seat,
+                colorName = bp.color.name,
+                playerName = bp.name,
+                dice = before.diceValue,
+                tokenId = tokenId,
+                fromProg = fromP,
+                toProg = toP,
+                captured = effect.capturedColor != null,
+                reachedHome = effect.reachedHome,
+                scoreAfter = ap.score
+            )
+        )
+    }
 
     val diceSkin = remember(profile.equippedDiceId) {
         GameCatalog.diceSkins.firstOrNull { it.id == profile.equippedDiceId } ?: GameCatalog.diceSkins.first()
@@ -283,12 +308,14 @@ fun LudoGameScreen(
                 if (config.isRemoteMultiplayer && config.roomCode != null) {
                     cloudManager.sendRoomAction(config.roomCode, "MOVE", "${rolledState.controllingSeatForMove}:$singleId")
                 }
+                val beforeSnap = match
                 performTokenMove(
-                    current = match,
+                    current = beforeSnap,
                     tokenId = singleId,
                     sound = sound,
                     onStep = { match = it },
                     onDone = { next, effect ->
+                        logRealMove(beforeSnap, singleId, next, effect)
                         match = next
                         if (effect.capturedColor != null) {
                             captureFlashText = "💥 CAPTURED!"
@@ -313,12 +340,14 @@ fun LudoGameScreen(
             cloudManager.sendRoomAction(config.roomCode, "MOVE", "$actingSeat:$tokenId")
         }
         scope.launch {
+            val beforeSnap = match
             performTokenMove(
-                current = match,
+                current = beforeSnap,
                 tokenId = tokenId,
                 sound = sound,
                 onStep = { match = it },
                 onDone = { next, effect ->
+                    logRealMove(beforeSnap, tokenId, next, effect)
                     match = next
                     if (effect.capturedColor != null) {
                         captureFlashText = "💥 CAPTURED!"
@@ -420,7 +449,8 @@ fun LudoGameScreen(
                 coinsDelta,
                 human.captures,
                 human.sixes,
-                oppName
+                oppName,
+                recordedMoves.toList()
             )
         }
     }
@@ -514,9 +544,10 @@ fun LudoGameScreen(
                     )
                 }
             }
-            if (config.variant == LudoRuleVariant.SUPREME || config.variant == LudoRuleVariant.RUSH) {
+            if (config.variant == LudoRuleVariant.SUPREME || config.variant == LudoRuleVariant.RUSH || config.variant == LudoRuleVariant.TURBO) {
                 val mins = match.rushSecondsLeft / 60
                 val secs = match.rushSecondsLeft % 60
+                val isTurbo = config.variant == LudoRuleVariant.TURBO
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -529,15 +560,15 @@ fun LudoGameScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "⏱️ ${String.format("%02d:%02d", mins, secs)}",
-                        color = if (match.rushSecondsLeft <= 30) Color(0xFFF87171) else LudoPalette.GoldText,
+                        if (isTurbo) "⚡ TURBO MOVES" else "⏱️ ${String.format("%02d:%02d", mins, secs)}",
+                        color = if (!isTurbo && match.rushSecondsLeft <= 30) Color(0xFFF87171) else LudoPalette.GoldText,
                         fontWeight = FontWeight.Black,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         match.players.forEach { p ->
                             Text(
-                                "${p.color.displayName.take(1)}:${p.score}",
+                                if (isTurbo) "${p.color.displayName.take(1)}:${p.score}(${p.movesLeft}m)" else "${p.color.displayName.take(1)}:${p.score}",
                                 color = p.color.light,
                                 fontWeight = FontWeight.Black,
                                 fontSize = 11.sp
@@ -1144,7 +1175,34 @@ fun LudoGameScreen(
                             Text("⚔ ${p.captures}  •  Score ${p.score}", color = LudoPalette.GoldText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
+                    if (config.isCashMatch && config.cashEntryInr > 0) {
+                        RoyalGreenPillButton(
+                            text = "🔥 2X DOUBLE STAKES REMATCH (₹${(config.cashEntryInr * 2).toInt()})",
+                            onClick = onDoubleRematch,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (won) {
+                        RoyalBluePillButton(
+                            text = "📸 SHARE VICTORY POSTER (WHATSAPP/IG)",
+                            onClick = {
+                                val rewardLbl = if (config.isCashMatch) RmgWalletMath.formatInr(cashWonInr) else "${(config.prizePool.takeIf { it > 0 } ?: 250)} COINS"
+                                com.ludocrown.app.utils.VictoryPosterShare.shareVictoryPoster(
+                                    context = context,
+                                    playerName = profile.name,
+                                    rewardLabel = rewardLbl,
+                                    modeLabel = config.variant.label,
+                                    captures = human.captures,
+                                    score = human.score,
+                                    referralCode = profile.referralCode
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         RoyalGreenPillButton("🔄 REMATCH", onRematch, modifier = Modifier.weight(1f))
                         RoyalBluePillButton("🏠 HOME", {

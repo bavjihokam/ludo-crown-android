@@ -38,7 +38,7 @@ import com.ludocrown.app.ui.theme.LudoPalette
 import kotlinx.coroutines.delay
 
 enum class AppDestination {
-    SPLASH, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN, CASH_ARENA, CASH_WALLET, SUPPORT_CENTER
+    SPLASH, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN, CASH_ARENA, CASH_WALLET, SUPPORT_CENTER, ENTERPRISE_HUB
 }
 
 class MainActivity : ComponentActivity() {
@@ -52,6 +52,26 @@ class MainActivity : ComponentActivity() {
     private lateinit var dbApi: CloudDatabaseApi
     private lateinit var notifHelper: NotificationHelper
     private val serverBannedFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val deepLinkRoomFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    private fun extractDeepLinkRoom(intent: android.content.Intent?) {
+        val uri = intent?.data ?: return
+        val segments = uri.pathSegments ?: emptyList()
+        val room = when {
+            uri.scheme.equals("ludocrown", true) && uri.host.equals("join", true) -> segments.firstOrNull()
+            segments.size >= 2 && segments[0].equals("join", true) -> segments[1]
+            else -> null
+        }?.trim()?.uppercase()
+        if (!room.isNullOrBlank()) {
+            deepLinkRoomFlow.value = room
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLinkRoom(intent)
+    }
 
     private fun applyAuthoritativeSync(sync: com.ludocrown.app.network.ServerWalletSync) {
         serverBannedFlow.value = sync.banned
@@ -210,12 +230,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         cloudManager.ensureConnected()
+        extractDeepLinkRoom(intent)
 
         setContent {
             LudoCrownTheme {
                 LudoCrownApp(
                     repository, adminRepo, rmgRepo, soundEngine, lanManager, cloudManager, cloudVoice, dbApi, notifHelper,
                     serverBannedFlow = serverBannedFlow,
+                    deepLinkRoomFlow = deepLinkRoomFlow,
+                    onConsumeDeepLink = { deepLinkRoomFlow.value = null },
                     onApplyServerSync = { applyAuthoritativeSync(it) }
                 )
             }
@@ -250,11 +273,14 @@ private fun LudoCrownApp(
     dbApi: CloudDatabaseApi,
     notifHelper: NotificationHelper,
     serverBannedFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
+    deepLinkRoomFlow: kotlinx.coroutines.flow.StateFlow<String?>,
+    onConsumeDeepLink: () -> Unit,
     onApplyServerSync: (com.ludocrown.app.network.ServerWalletSync) -> Unit
 ) {
     val profile by repo.profile.collectAsState()
     val adminConfig by adminRepo.config.collectAsState()
     val serverBanned by serverBannedFlow.collectAsState()
+    val deepLinkRoom by deepLinkRoomFlow.collectAsState()
     val auditLogs by adminRepo.auditLogs.collectAsState()
     val dbStatus by dbApi.status.collectAsState()
     val passbook by rmgRepo.passbook.collectAsState()
@@ -453,6 +479,24 @@ private fun LudoCrownApp(
         }
     }
 
+    // Deep-Link Auto-Join Room (`ludocrown://join/ROOMCODE` or `https://ludo-crown-admin.vercel.app/join/ROOMCODE`)
+    LaunchedEffect(deepLinkRoom, destination) {
+        val rc = deepLinkRoom ?: return@LaunchedEffect
+        if (destination == AppDestination.SPLASH) return@LaunchedEffect
+        onConsumeDeepLink()
+        toastMsg = "🔗 Deep-Link: Joining Room $rc..."
+        dbApi.joinPrivateRoom(rc, playerId, profile.name) { ok, room, seatIdx, err ->
+            if (ok && room != null) {
+                restoredMatchState = null
+                activeMatchConfig = room.toGameLaunchConfig(playerId, seatIdx)
+                matchNonce++
+                destination = AppDestination.LUDO_GAME
+            } else {
+                toastMsg = err.ifBlank { "Room $rc not found or already closed" }
+            }
+        }
+    }
+
     // Periodically send live telemetry heartbeat to Web Admin Dashboard
     LaunchedEffect(cloudState.connected, profile.coins, profile.gamesWon) {
         if (cloudState.connected) {
@@ -462,7 +506,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "6.0.0"
+                version = "7.0.0"
             )
         }
     }
@@ -503,7 +547,8 @@ private fun LudoCrownApp(
                 destination == AppDestination.SUPER_ADMIN ||
                 destination == AppDestination.CASH_ARENA ||
                 destination == AppDestination.CASH_WALLET ||
-                destination == AppDestination.SUPPORT_CENTER -> destination = AppDestination.MAIN_SHELL
+                destination == AppDestination.SUPPORT_CENTER ||
+                destination == AppDestination.ENTERPRISE_HUB -> destination = AppDestination.MAIN_SHELL
             destination == AppDestination.LUDO_GAME -> {
                 lanManager.stopAll()
                 cloudVoice.stopAll()
@@ -527,6 +572,24 @@ private fun LudoCrownApp(
                         OutlinedArcadeText("ROYAL BOARD ARENA", fontSize = 15.sp, color = LudoPalette.GoldText)
                     }
                 }
+            }
+
+            AppDestination.ENTERPRISE_HUB -> {
+                EnterpriseHubScreen(
+                    profile = profile,
+                    adminConfig = adminConfig,
+                    dbApi = dbApi,
+                    onCreditBonusCash = { repo.creditCashBonus(it) },
+                    onCreditWinningsCash = { repo.creditCashWinnings(it) },
+                    onCreditCoins = { repo.addCoins(it) },
+                    onCreditDiamonds = { repo.addDiamonds(it) },
+                    onUpdateDailyDepositLimit = { cap ->
+                        repo.updateProfile { it.copy(dailyDepositLimitInr = cap) }
+                        dbApi.syncPlayerToMongo(repo.profile.value, repo.getAppliedGrantIds(), repo.deviceId)
+                    },
+                    onShowToast = { toastMsg = it },
+                    onBack = { destination = AppDestination.MAIN_SHELL }
+                )
             }
 
             AppDestination.SUPPORT_CENTER -> {
@@ -842,7 +905,7 @@ private fun LudoCrownApp(
                                 focusStoreSku = StoreCatalog.allPacks.firstOrNull { it.grantNoAds }
                                 showStoreDeals = true
                             },
-                            onMatchFinished = { won, rank, rawDelta, captures, sixes, opp ->
+                            onMatchFinished = { won, rank, rawDelta, captures, sixes, opp, recordedMoves ->
                                 val finalCoins = if (cfg.isCashMatch) 0 else if (rawDelta > 0) (rawDelta * adminConfig.winRewardMultiplier).toInt() else rawDelta
                                 repo.recordMatchResult(
                                     modeLabel = (if (cfg.isCashMatch) "💵 CASH " else "") + "${cfg.matchType.name} (${cfg.variant.label})",
@@ -852,9 +915,10 @@ private fun LudoCrownApp(
                                     coinsDelta = finalCoins,
                                     capturesMade = captures,
                                     sixesRolled = sixes,
-                                    opponentName = opp
+                                    opponentName = opp,
+                                    recordedMoves = recordedMoves
                                 )
-                                // Real Money Cash Match Settlement!
+                                // Real Money Cash Match Settlement + Auto Victory Scratch Card!
                                 if (cfg.isCashMatch && cfg.matchType != MatchType.TOURNAMENT) {
                                     val cashWon = when {
                                         cfg.twoWinnersSplit && rank == 1 -> cfg.cashPrizePoolInr * 0.65
@@ -866,6 +930,7 @@ private fun LudoCrownApp(
                                         if (cfg.activeEscrowId.isNotBlank()) {
                                             dbApi.settleCashEscrowInMongo(cfg.activeEscrowId, cfg.roomCode ?: "", playerId, true, cashWon)
                                         }
+                                        dbApi.issueScratchCardMongo(playerId, profile.name, "🏆 Cash Ludo Victory Scratch Card!")
                                         creditCashWin(
                                             payoutInr = cashWon,
                                             rakeInr = cfg.cashRakeInr,
@@ -876,8 +941,8 @@ private fun LudoCrownApp(
                                             odds = if (cfg.cashEntryInr > 0) cashWon / cfg.cashEntryInr else 1.8,
                                             note = "🏆 Cash Ludo Win vs $opp (+${RmgWalletMath.formatInr(cashWon)})"
                                         )
-                                        notifHelper.sendNotification("💵 Cash Ludo Victory!", "+${RmgWalletMath.formatInr(cashWon)} credited to Withdrawable Winnings!")
-                                        toastMsg = "💵 WON ${RmgWalletMath.formatInr(cashWon)} CASH!"
+                                        notifHelper.sendNotification("💵 Cash Ludo Victory!", "+${RmgWalletMath.formatInr(cashWon)} + 🎟️ Free Scratch Card unlocked!")
+                                        toastMsg = "💵 WON ${RmgWalletMath.formatInr(cashWon)} + 🎟️ SCRATCH CARD!"
                                     } else {
                                         if (cfg.activeEscrowId.isNotBlank()) {
                                             dbApi.settleCashEscrowInMongo(cfg.activeEscrowId, cfg.roomCode ?: "", playerId, false, 0.0)
@@ -895,7 +960,9 @@ private fun LudoCrownApp(
                                     coinsDelta = finalCoins,
                                     captures = captures,
                                     sixes = sixes,
-                                    opponentName = opp
+                                    opponentName = opp,
+                                    roomCode = cfg.roomCode ?: "",
+                                    moveLog = recordedMoves
                                 )
                                 cloudManager.publishLeaderboardScore(
                                     name = profile.name,
@@ -952,7 +1019,26 @@ private fun LudoCrownApp(
                                         return@LudoGameScreen
                                     }
                                 }
+                                restoredMatchState = null
                                 matchNonce++
+                            },
+                            onDoubleRematch = {
+                                val doubleEntry = (cfg.cashEntryInr * 2.0).coerceAtLeast(20.0)
+                                val split = chargeCashStake(doubleEntry, "MATCH_ENTRY", "🔥 2X Double Stakes Rematch ₹${doubleEntry.toInt()}")
+                                if (!split.ok) {
+                                    toastMsg = split.error
+                                    destination = AppDestination.CASH_WALLET
+                                } else {
+                                    val (newPrize, newRake) = RmgWalletMath.computePrizeAndRake(doubleEntry, cfg.seats.size, adminConfig.platformRakePercent)
+                                    restoredMatchState = null
+                                    activeMatchConfig = cfg.copy(
+                                        cashEntryInr = doubleEntry,
+                                        cashPrizePoolInr = newPrize,
+                                        cashRakeInr = newRake
+                                    )
+                                    toastMsg = "🔥 2X DOUBLE STAKES ACTIVE: Entry ₹${doubleEntry.toInt()} → Win ${RmgWalletMath.formatInr(newPrize)}!"
+                                    matchNonce++
+                                }
                             }
                         )
                     }
@@ -1430,6 +1516,10 @@ private fun LudoCrownApp(
                     spectateIsLive = true
                     activeReplayRecord = null
                     destination = AppDestination.SPECTATE_OR_REPLAY
+                },
+                onOpenEnterpriseHub = {
+                    showSettings = false
+                    destination = AppDestination.ENTERPRISE_HUB
                 },
                 onOpenSupport = {
                     showSettings = false

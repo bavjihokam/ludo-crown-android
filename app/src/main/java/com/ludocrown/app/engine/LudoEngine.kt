@@ -34,7 +34,8 @@ data class PlayerInMatch(
     val score: Int = 0,
     val captures: Int = 0,
     val sixes: Int = 0,
-    val missedTurns: Int = 0
+    val missedTurns: Int = 0,
+    val movesLeft: Int = 24
 )
 
 enum class TurnPhase {
@@ -151,7 +152,7 @@ object LudoEngine {
             else -> List(config.seats.size) { it }
         }
 
-        val isSupreme = config.variant == LudoRuleVariant.SUPREME
+        val isSupremeOrTurbo = config.variant == LudoRuleVariant.SUPREME || config.variant == LudoRuleVariant.TURBO
         val startOneOut = config.keepOneTokenOut ||
             config.variant == LudoRuleVariant.QUICK ||
             config.variant == LudoRuleVariant.RUSH
@@ -160,7 +161,7 @@ object LudoEngine {
             val arm = armAssignments[idx]
             val tokens = (0..3).map { tId ->
                 val initProg = when {
-                    isSupreme -> 0 // Zupee Supreme Score: ALL 4 tokens start open on start square!
+                    isSupremeOrTurbo -> 0 // Supreme / Turbo 24-Moves: ALL 4 tokens open on start square!
                     startOneOut && tId == 0 -> 0
                     else -> -1
                 }
@@ -175,7 +176,8 @@ object LudoEngine {
                 teamId = seat.teamId,
                 avatarIndex = seat.avatarIndex,
                 frameIndex = seat.frameIndex,
-                tokens = tokens
+                tokens = tokens,
+                movesLeft = 24
             )
         }
 
@@ -185,8 +187,12 @@ object LudoEngine {
             players = players,
             currentTurnSeat = 0,
             phase = TurnPhase.WAITING_FOR_ROLL,
-            rushSecondsLeft = if (isSupreme) 240 else 180,
-            bannerText = if (isSupreme) "⏱️ Supreme Score! Highest score in 4 min wins!" else "${players.first().name}'s Turn"
+            rushSecondsLeft = if (config.variant == LudoRuleVariant.SUPREME) 240 else 180,
+            bannerText = when (config.variant) {
+                LudoRuleVariant.TURBO -> "⚡ Turbo 24-Moves! Highest score after 24 moves wins!"
+                LudoRuleVariant.SUPREME -> "⏱️ Supreme Score! Highest score in 4 min wins!"
+                else -> "${players.first().name}'s Turn"
+            }
         )
     }
 
@@ -221,8 +227,14 @@ object LudoEngine {
     fun applyDiceRoll(state: MatchState, forcedRoll: Int? = null): MatchState {
         val roll = forcedRoll ?: Random.nextInt(1, 7)
         val curSeat = state.currentTurnSeat
+        val isTurbo = state.config.variant == LudoRuleVariant.TURBO
         val updatedPlayers = state.players.map { p ->
-            if (p.seatIndex == curSeat && roll == 6) p.copy(sixes = p.sixes + 1) else p
+            if (p.seatIndex == curSeat) {
+                p.copy(
+                    sixes = if (roll == 6) p.sixes + 1 else p.sixes,
+                    movesLeft = if (isTurbo) (p.movesLeft - 1).coerceAtLeast(0) else p.movesLeft
+                )
+            } else p
         }
         val newConsecutiveSixes = if (roll == 6) state.consecutiveSixes + 1 else 0
 
@@ -278,7 +290,7 @@ object LudoEngine {
         val newGlobal = state.globalTrackIndex(movingPlayer.armIndex, newProgress)
         val isSafe = newGlobal != null && state.isSafeGlobalCell(newGlobal)
 
-        val isSupreme = state.config.variant == LudoRuleVariant.SUPREME
+        val isSupreme = state.config.variant == LudoRuleVariant.SUPREME || state.config.variant == LudoRuleVariant.TURBO
         // Check captures on outer track (unless safe cell or teammate!)
         var updatedPlayers = state.players.map { p ->
             if (p.seatIndex == moveSeat) {
@@ -365,8 +377,21 @@ object LudoEngine {
             }
         }
 
+        // In Turbo 24-Moves mode, finish automatically once all players exhaust their 24 moves!
+        if (state.config.variant == LudoRuleVariant.TURBO && !isMatchOver && updatedPlayers.all { it.movesLeft <= 0 }) {
+            val finState = finishRushByTimer(state.copy(players = updatedPlayers))
+            return finState to MoveEffect(
+                capturedColor = capturedColor,
+                reachedHome = reachedHome,
+                exitedYard = exitedYard,
+                extraTurn = false,
+                message = finState.bannerText
+            )
+        }
+
         val extraTurn = !isMatchOver && (dice == 6 || capturedColor != null || reachedHome) &&
-            (updatedPlayers[turnSeat].finishedRank == 0 || state.config.isTeamUp)
+            (updatedPlayers[turnSeat].finishedRank == 0 || state.config.isTeamUp) &&
+            (state.config.variant != LudoRuleVariant.TURBO || updatedPlayers[turnSeat].movesLeft > 0)
 
         val nextSeat = if (isMatchOver) turnSeat
         else if (extraTurn) turnSeat
@@ -405,9 +430,9 @@ object LudoEngine {
     }
 
     fun finishRushByTimer(state: MatchState): MatchState {
-        val isSupreme = state.config.variant == LudoRuleVariant.SUPREME
+        val isScoreMode = state.config.variant == LudoRuleVariant.SUPREME || state.config.variant == LudoRuleVariant.TURBO
         val ranked = state.players.sortedByDescending { p ->
-            if (isSupreme) p.score * 100 + p.captures * 10
+            if (isScoreMode) p.score * 100 + p.captures * 10
             else p.score + p.tokens.sumOf { if (it.progress < 0) 0 else it.progress * 2 }
         }
         val order = ranked.map { it.seatIndex }
@@ -418,7 +443,11 @@ object LudoEngine {
             players = updated,
             winnersOrder = order,
             phase = TurnPhase.MATCH_OVER,
-            bannerText = if (isSupreme) "⏱️ Supreme Score Over! ${ranked.first().name} Wins (${ranked.first().score} pts)!" else "⏱️ Rush Time Up! ${ranked.first().name} Wins!"
+            bannerText = when (state.config.variant) {
+                LudoRuleVariant.TURBO -> "⚡ Turbo 24-Moves Over! ${ranked.first().name} Wins (${ranked.first().score} pts)!"
+                LudoRuleVariant.SUPREME -> "⏱️ Supreme Score Over! ${ranked.first().name} Wins (${ranked.first().score} pts)!"
+                else -> "⏱️ Rush Time Up! ${ranked.first().name} Wins!"
+            }
         )
     }
 
