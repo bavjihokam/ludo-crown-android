@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.data.*
+import com.ludocrown.app.network.CloudDatabaseApi
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
 
@@ -28,16 +29,28 @@ import com.ludocrown.app.ui.theme.LudoPalette
 fun TournamentScreen(
     profile: PlayerProfile,
     adminConfig: AdminLiveConfig,
+    dbApi: CloudDatabaseApi,
     currentRound: Int, // 0 = QF, 1 = SF, 2 = Final, 3 = Champion!
     isCashCup: Boolean,
     cashCupEntryInr: Int,
     onToggleCashCup: (Boolean) -> Unit,
     onSelectCashEntry: (Int) -> Unit,
     onPlayRound: (GameLaunchConfig) -> Unit,
+    onEnterScheduledRoom: (roomCode: String) -> Unit,
     onResetTournament: () -> Unit,
     onOpenWallet: () -> Unit,
+    onShowToast: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
+    var showLiveScheduled by remember { mutableStateOf(true) }
+    var liveCups by remember { mutableStateOf<List<ScheduledTournamentItem>>(emptyList()) }
+    fun reloadCups() {
+        dbApi.fetchScheduledTournamentsMongo(myPlayerId) { liveCups = it }
+    }
+    LaunchedEffect(myPlayerId, showLiveScheduled) {
+        if (showLiveScheduled) reloadCups()
+    }
     val roundTitles = listOf("Quarterfinal", "Semifinal", "Grand Final", "👑 TOURNAMENT CHAMPION!")
     val rivals = listOf("🤖 AI Champion QF", "🤖 AI Master SF", "🤖 AI Grandmaster Final")
     val (cashCupPrize, cashCupRake) = RmgWalletMath.computePrizeAndRake(cashCupEntryInr.toDouble(), 8, adminConfig.platformRakePercent)
@@ -74,6 +87,92 @@ fun TournamentScreen(
 
             Spacer(Modifier.height(10.dp))
 
+            // Top Switcher: Live Multi-Human Scheduled Cups vs Solo AI Bracket
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(true to "🌐 LIVE HUMAN CUPS", false to "⚔️ SOLO BRACKET").forEach { (isLive, lbl) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (showLiveScheduled == isLive) LudoPalette.CardGoldMid else Color(0xFF0A1D4D))
+                            .border(2.dp, if (showLiveScheduled == isLive) Color.White else LudoPalette.GoldBorder, RoundedCornerShape(12.dp))
+                            .clickable { showLiveScheduled = isLive }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text(lbl, color = if (showLiveScheduled == isLive) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            if (showLiveScheduled) {
+                RoyalModalPanel(title = "🏆 LIVE SCHEDULED TOURNAMENTS", ribbonRed = false) {
+                    Text(
+                        "Real Multi-Human MongoDB Tournaments • Top-3 Prize Split (50% / 30% / 20%) • Supreme Score & Quick Modes!",
+                        color = Color(0xFFA7F3D0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (liveCups.isEmpty()) {
+                        RoyalBluePillButton("🔄 Load Scheduled Cups", { reloadCups() }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        liveCups.forEach { cup ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 5.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF0A1D4D))
+                                    .border(1.5.dp, if (cup.isCash) LudoPalette.GoldGlow else Color(0xFF3B82F6), RoundedCornerShape(12.dp))
+                                    .padding(11.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(cup.title, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (cup.status == "LIVE") Color(0xFF16A34A) else if (cup.status == "COMPLETED") Color(0xFF475569) else Color(0xFF2563EB))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) { Text(cup.status, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black) }
+                                }
+                                Text(
+                                    "${cup.variant} • ${if (cup.isCash) "Entry ₹${cup.entryInr} → Pool ₹${cup.prizePoolInr}" else "FREE → ${formatCoins(cup.prizePoolCoins)} 🪙"} • 👥 ${cup.participantsCount}/${cup.maxPlayers}",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (cup.participantNames.isNotEmpty()) {
+                                    Text("Joined: ${cup.participantNames.joinToString(", ")}", color = Color(0xFF93C5FD), fontSize = 10.sp)
+                                }
+                                if (cup.status != "COMPLETED") {
+                                    if (cup.isRegisteredByMe) {
+                                        RoyalGreenPillButton("🚀 ENTER TOURNAMENT TABLE (${cup.roomCode})", {
+                                            onEnterScheduledRoom(cup.roomCode)
+                                        }, modifier = Modifier.fillMaxWidth())
+                                    } else {
+                                        RoyalGreenPillButton(
+                                            text = if (cup.isCash) "💵 REGISTER NOW (₹${cup.entryInr})" else "🎟️ REGISTER FREE",
+                                            onClick = {
+                                                dbApi.joinScheduledTournamentMongo(cup.tournamentId, myPlayerId, profile.name) { ok, msg, _ ->
+                                                    onShowToast(msg)
+                                                    if (ok) reloadCups()
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             // Mode Switcher: Coin Cup vs Real Cash Cup (Locked once inside Round 1/2)
             if (adminConfig.rmgEnabled && currentRound == 0) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -210,6 +309,7 @@ fun TournamentScreen(
                     Spacer(Modifier.height(12.dp))
                     RoyalBluePillButton("Start New Cup", onResetTournament, modifier = Modifier.fillMaxWidth(0.75f))
                 }
+            }
             }
         }
     }

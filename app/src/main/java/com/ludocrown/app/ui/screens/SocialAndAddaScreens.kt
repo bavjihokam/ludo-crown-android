@@ -25,11 +25,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.data.*
+import com.ludocrown.app.network.CloudDatabaseApi
 import com.ludocrown.app.network.CloudMultiplayerManager
 import com.ludocrown.app.network.CloudVoiceManager
 import com.ludocrown.app.network.LanMultiplayerManager
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
+import kotlinx.coroutines.delay
 
 /**
  * Exact Ludo King SOCIAL Tab (`06_tab_social.png`):
@@ -43,11 +45,15 @@ fun SocialTabScreen(
     friends: List<FriendEntry>,
     history: List<MatchRecord>,
     chatMessages: Map<String, List<ChatMsg>>,
+    dbApi: CloudDatabaseApi,
     onSendMessage: (friendId: String, text: String) -> Unit,
     onAddFriend: (String) -> Unit,
-    onChallengeFriend: (FriendEntry) -> Unit
+    onChallengeFriend: (FriendEntry) -> Unit,
+    onJoinInvitedRoom: (roomCode: String) -> Unit,
+    onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0=CHATS, 1=FRIENDS, 2=LAST PLAYED
     var openChatFriend by remember { mutableStateOf<FriendEntry?>(null) }
     var draftMsg by remember { mutableStateOf("") }
@@ -55,6 +61,32 @@ fun SocialTabScreen(
     var newFriendName by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+
+    // 100% Real Multi-Device MongoDB Friends, Requests & Chat State
+    var realFriends by remember { mutableStateOf<List<FriendEntry>>(emptyList()) }
+    var incomingReqs by remember { mutableStateOf<List<FriendEntry>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<SocialSearchUser>>(emptyList()) }
+    var activeThread by remember { mutableStateOf<List<ChatMsg>>(emptyList()) }
+
+    fun refreshSocial(q: String = "") {
+        dbApi.fetchSocialFromMongo(myPlayerId, q) { fList, inc, res ->
+            realFriends = fList
+            incomingReqs = inc
+            searchResults = res
+        }
+    }
+
+    LaunchedEffect(myPlayerId, selectedSubTab) {
+        refreshSocial(if (showSearch) searchQuery else "")
+    }
+
+    LaunchedEffect(openChatFriend?.id) {
+        val peer = openChatFriend ?: return@LaunchedEffect
+        while (openChatFriend?.id == peer.id) {
+            dbApi.fetchChatThreadMongo(myPlayerId, peer.id) { activeThread = it }
+            delay(3000)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Header Row (Exact `06_tab_social.png` style)
@@ -94,13 +126,20 @@ fun SocialTabScreen(
         }
 
         if (showSearch) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search friends...") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it; if (it.length >= 2) refreshSocial(it) },
+                    placeholder = { Text("Search real players by Name or LC-ID...") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                RoyalGreenPillButton("Search", { refreshSocial(searchQuery) })
+            }
         }
 
         // 3 Sub-Tabs: CHATS | FRIENDS | LAST PLAYED
@@ -128,32 +167,67 @@ fun SocialTabScreen(
             }
         }
 
-        val filteredFriends = friends.filter { it.name.contains(searchQuery, ignoreCase = true) }
+        val filteredFriends = realFriends.filter {
+            searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true) || it.userCode.contains(searchQuery, ignoreCase = true)
+        }
 
         if (openChatFriend != null) {
-            // Active 1-on-1 Chat View
             val friend = openChatFriend!!
-            val msgs = chatMessages[friend.id].orEmpty()
             Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     GoldBackButton(onClick = { openChatFriend = null })
-                    Spacer(Modifier.width(10.dp))
-                    Text("${friend.avatarEmoji} ${friend.name}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    RoyalGreenPillButton("⚔ PLAY", { onChallengeFriend(friend) })
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${friend.avatarEmoji} ${friend.name}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 15.sp, maxLines = 1)
+                        Text(if (friend.online) "🟢 Online Now" else "⚪ Offline", color = if (friend.online) Color(0xFF4ADE80) else Color(0xFF94A3B8), fontSize = 10.sp)
+                    }
+                    RoyalGreenPillButton("🎲 INVITE", {
+                        val code = "FRN${(100000..999999).random()}"
+                        dbApi.createPrivateRoom(code, myPlayerId, profile.name, 2, "SUPREME") { ok, _, _ ->
+                            if (ok) {
+                                dbApi.sendChatMsgMongo(
+                                    fromId = myPlayerId,
+                                    fromName = profile.name,
+                                    toId = friend.id,
+                                    text = "🎲 Let's play Supreme Score Ludo!",
+                                    inviteRoomCode = code,
+                                    inviteModeLabel = "Supreme 1v1"
+                                ) {
+                                    dbApi.fetchChatThreadMongo(myPlayerId, friend.id) { activeThread = it }
+                                }
+                                onShowToast("🎲 Room $code invite sent to ${friend.name}!")
+                                onJoinInvitedRoom(code)
+                            }
+                        }
+                    })
                 }
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(msgs) { m ->
+                    items(activeThread) { m ->
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = if (m.isMe) Alignment.CenterEnd else Alignment.CenterStart) {
                             Column(
                                 modifier = Modifier
-                                    .widthIn(max = 260.dp)
+                                    .widthIn(max = 265.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (m.isMe) Color(0xFF1D4ED8) else Color(0xFF0A1D4D))
-                                    .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                                    .padding(10.dp)
+                                    .border(1.dp, if (m.inviteRoomCode.isNotBlank()) LudoPalette.GoldGlow else LudoPalette.GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(m.text, color = Color.White, fontSize = 13.sp)
+                                Text(m.text, color = Color.White, fontSize = 13.sp, fontWeight = if (m.inviteRoomCode.isNotBlank()) FontWeight.Black else FontWeight.Normal)
+                                if (m.inviteRoomCode.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF15803D))
+                                            .clickable { onJoinInvitedRoom(m.inviteRoomCode) }
+                                            .padding(vertical = 7.dp, horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("🚀 JOIN ROOM ${m.inviteRoomCode}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                                    }
+                                }
                                 Text(m.timeLabel, color = Color(0xFF93C5FD), fontSize = 9.sp)
                             }
                         }
@@ -163,7 +237,7 @@ fun SocialTabScreen(
                     OutlinedTextField(
                         value = draftMsg,
                         onValueChange = { draftMsg = it },
-                        placeholder = { Text("Type a message...") },
+                        placeholder = { Text("Type a real message...") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -171,8 +245,11 @@ fun SocialTabScreen(
                     IconButton(
                         onClick = {
                             if (draftMsg.isNotBlank()) {
-                                onSendMessage(friend.id, draftMsg)
+                                val txt = draftMsg.trim()
                                 draftMsg = ""
+                                dbApi.sendChatMsgMongo(myPlayerId, profile.name, friend.id, txt) {
+                                    dbApi.fetchChatThreadMongo(myPlayerId, friend.id) { activeThread = it }
+                                }
                             }
                         },
                         modifier = Modifier
@@ -192,6 +269,84 @@ fun SocialTabScreen(
             ) {
                 when (selectedSubTab) {
                     0, 1 -> {
+                        if (incomingReqs.isNotEmpty()) {
+                            item {
+                                Text("📩 INCOMING FRIEND REQUESTS (${incomingReqs.size})", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                            }
+                            items(incomingReqs) { req ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF064E3B))
+                                        .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${req.name} ${if (req.userCode.isNotBlank()) "(${req.userCode})" else ""}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                        Text("Wants to be your Ludo friend!", color = Color(0xFFA7F3D0), fontSize = 10.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(
+                                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFF16A34A)).clickable {
+                                                dbApi.respondFriendRequestMongo(myPlayerId, req.id, true) { refreshSocial() }
+                                                onShowToast("🤝 Accepted ${req.name}!")
+                                            }.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) { Text("✓ ACCEPT", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                                        Box(
+                                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFDC2626)).clickable {
+                                                dbApi.respondFriendRequestMongo(myPlayerId, req.id, false) { refreshSocial() }
+                                            }.padding(horizontal = 8.dp, vertical = 6.dp)
+                                        ) { Text("✖", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showSearch && searchResults.isNotEmpty()) {
+                            item {
+                                Text("🔍 REAL PLAYERS FOUND (${searchResults.size})", color = Color(0xFF93C5FD), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                            }
+                            items(searchResults) { u ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B1C45)).border(1.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp)).padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text("${u.name} ${if (u.userCode.isNotBlank()) "(${u.userCode})" else ""}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                        Text("Lv.${u.level} • Wins: ${u.gamesWon} • ${if (u.online) "🟢 Online" else "⚪ Offline"}", color = Color(0xFFBFDBFE), fontSize = 10.sp)
+                                    }
+                                    RoyalGreenPillButton("+ ADD", {
+                                        dbApi.sendFriendRequestMongo(myPlayerId, u.playerId) { _, msg ->
+                                            onShowToast(msg)
+                                            refreshSocial(searchQuery)
+                                        }
+                                    })
+                                }
+                            }
+                        }
+
+                        if (filteredFriends.isEmpty() && incomingReqs.isEmpty()) {
+                            item {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF0A1D4D)).border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(14.dp)).padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text("🤝 100% REAL FRIENDS LIST", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        "Zero fake bots! Tap + or Search above to add real Ludo Crown players by Name or LC-ID (Your ID: ${profile.userCode.ifBlank { profile.name }}).",
+                                        color = Color(0xFFBFDBFE),
+                                        fontSize = 11.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+
                         items(filteredFriends) { f ->
                             Row(
                                 modifier = Modifier
@@ -296,23 +451,26 @@ fun SocialTabScreen(
     if (showAddDialog) {
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            title = { Text("Add New Friend") },
+            title = { Text("Add Real Player Friend") },
             text = {
                 OutlinedTextField(
                     value = newFriendName,
                     onValueChange = { newFriendName = it },
-                    label = { Text("Friend Username") },
+                    label = { Text("Player Name or LC-ID (e.g. Suresh)") },
                     singleLine = true
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     if (newFriendName.isNotBlank()) {
-                        onAddFriend(newFriendName)
+                        dbApi.sendFriendRequestMongo(myPlayerId, newFriendName.trim()) { _, msg ->
+                            onShowToast(msg)
+                            refreshSocial()
+                        }
                         newFriendName = ""
                         showAddDialog = false
                     }
-                }) { Text("ADD") }
+                }) { Text("SEND REQUEST") }
             },
             dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("CANCEL") } }
         )

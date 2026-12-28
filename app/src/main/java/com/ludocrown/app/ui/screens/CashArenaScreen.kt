@@ -380,9 +380,9 @@ fun CashArenaScreen(
                             }
                         }
 
-                        // Format Selector
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf("1v1 Classic", "1v1 Quick", "4P Winner", "4P 2-Win").forEachIndexed { idx, lbl ->
+                        // Format Selector (includes Zupee-Style Supreme Score Cash Mode!)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("⏱️ 1v1 Supreme", "1v1 Classic", "1v1 Quick", "4P Supreme", "4P 2-Win").forEachIndexed { idx, lbl ->
                                 val sel = formatIdx == idx
                                 Box(
                                     modifier = Modifier
@@ -391,17 +391,21 @@ fun CashArenaScreen(
                                         .background(if (sel) LudoPalette.CardGoldMid else Color(0xFF0B1C45))
                                         .border(1.5.dp, if (sel) Color.White else LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
                                         .clickable { formatIdx = idx }
-                                        .padding(vertical = 8.dp),
+                                        .padding(vertical = 8.dp, horizontal = 2.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(lbl, color = if (sel) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp)
+                                    Text(lbl, color = if (sel) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 9.sp, maxLines = 1)
                                 }
                             }
                         }
 
-                        val pCount = if (formatIdx <= 1) 2 else 4
-                        val variant = if (formatIdx == 1) LudoRuleVariant.QUICK else LudoRuleVariant.CLASSIC
-                        val twoWin = formatIdx == 3
+                        val pCount = if (formatIdx <= 2) 2 else 4
+                        val variant = when (formatIdx) {
+                            0, 3 -> LudoRuleVariant.SUPREME
+                            2 -> LudoRuleVariant.QUICK
+                            else -> LudoRuleVariant.CLASSIC
+                        }
+                        val twoWin = formatIdx == 4
 
                         RmgWalletMath.cashTableEntries.forEach { entry ->
                             val (netPrize, rake) = RmgWalletMath.computePrizeAndRake(entry.toDouble(), pCount, rakePct)

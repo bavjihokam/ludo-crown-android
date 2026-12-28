@@ -38,7 +38,7 @@ import com.ludocrown.app.ui.theme.LudoPalette
 import kotlinx.coroutines.delay
 
 enum class AppDestination {
-    SPLASH, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN, CASH_ARENA, CASH_WALLET
+    SPLASH, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN, CASH_ARENA, CASH_WALLET, SUPPORT_CENTER
 }
 
 class MainActivity : ComponentActivity() {
@@ -62,7 +62,10 @@ class MainActivity : ComponentActivity() {
             kycStatus = sync.kycStatus,
             referralCode = sync.referralCode,
             noAds = sync.noAds,
-            kingPass = sync.kingPass
+            kingPass = sync.kingPass,
+            userCode = sync.userCode,
+            vipTier = sync.vipTier,
+            vipCashbackPct = sync.vipCashbackPct
         )
         var addedCoins = 0
         var addedDiamonds = 0
@@ -89,7 +92,7 @@ class MainActivity : ComponentActivity() {
         dbApi.fetchAdminConfigFromMongo { json ->
             adminRepo.applyRemoteCloudConfig(json, forceFromMongo = forceConfigFromMongo)
         }
-        dbApi.syncPlayerToMongo(repository.profile.value, repository.getAppliedGrantIds()) { sync ->
+        dbApi.syncPlayerToMongo(repository.profile.value, repository.getAppliedGrantIds(), repository.deviceId) { sync ->
             applyAuthoritativeSync(sync)
         }
     }
@@ -123,8 +126,8 @@ class MainActivity : ComponentActivity() {
         LiveMatchBridge.onSnapshotUpdated = { snap ->
             val snapJson = com.google.gson.Gson().toJson(snap)
             cloudManager.publishLiveMatchSnapshot(snapJson)
-            // Fast MongoDB mirror for ALL matches (Online + Offline) so Web Admin board loads instantly!
-            dbApi.publishLiveMatchToMongo(snapJson)
+            // Fast Room-Scoped MongoDB mirror for ALL simultaneous matches so Web Admin Multi-Match Switcher loads instantly!
+            dbApi.publishLiveMatchToMongo(snapJson, snap.roomCode)
             if (snap.roomCode.isNotBlank() && !snap.roomCode.startsWith("LOCAL_")) {
                 dbApi.publishRoomHeartbeat(snap.roomCode, if (snap.active) snapJson else null, finished = !snap.active)
             }
@@ -275,6 +278,10 @@ private fun LudoCrownApp(
     var inventoryInitialCat by remember { mutableStateOf(InventoryCategory.DICE) }
     var activeSetupModal by remember { mutableStateOf(ActiveSetupModal.NONE) }
     var activeMatchConfig by remember { mutableStateOf<GameLaunchConfig?>(null) }
+    var restoredMatchState by remember { mutableStateOf<com.ludocrown.app.engine.MatchState?>(null) }
+    var pendingRecovery by remember { mutableStateOf<MatchRecoveryPayload?>(null) }
+    var dismissedOptionalUpdate by remember { mutableStateOf(false) }
+    val gson = remember { com.google.gson.Gson() }
     var matchNonce by remember { mutableIntStateOf(0) }
     var tournamentRound by remember { mutableIntStateOf(0) }
     var tournamentIsCashCup by remember { mutableStateOf(false) }
@@ -400,10 +407,22 @@ private fun LudoCrownApp(
 
     // Sync Player Profile to real MongoDB Atlas whenever wallet/level/wins change (preserving durable grants!)
     LaunchedEffect(profile.coins, profile.diamonds, profile.gamesWon, profile.level, profile.name) {
-        dbApi.syncPlayerToMongo(profile, repo.getAppliedGrantIds()) { sync ->
+        dbApi.syncPlayerToMongo(profile, repo.getAppliedGrantIds(), repo.deviceId) { sync ->
             onApplyServerSync(sync)
         }
         dbApi.fetchLeaderboardFromMongo { list -> mongoLeaderboard = list }
+    }
+
+    // Auto-Reconnect Check on App Launch: check local & MongoDB for unfinished active match!
+    LaunchedEffect(playerId) {
+        val localRec = repo.loadLocalMatchRecovery()
+        if (localRec != null) {
+            pendingRecovery = localRec
+        } else {
+            dbApi.checkMatchRecoveryFromMongo(playerId) { rec ->
+                if (rec != null) pendingRecovery = rec
+            }
+        }
     }
 
     // Periodically pull live Admin Config (Maintenance Mode / Flags) + Pending Player Grants from MongoDB Atlas!
@@ -413,7 +432,7 @@ private fun LudoCrownApp(
             dbApi.fetchAdminConfigFromMongo { json ->
                 adminRepo.applyRemoteCloudConfig(json, forceFromMongo = false)
             }
-            dbApi.syncPlayerToMongo(repo.profile.value, repo.getAppliedGrantIds()) { sync ->
+            dbApi.syncPlayerToMongo(repo.profile.value, repo.getAppliedGrantIds(), repo.deviceId) { sync ->
                 onApplyServerSync(sync)
                 if (sync.claimedGrants.isNotEmpty()) {
                     val totC = sync.claimedGrants.sumOf { it.coinsDelta }
@@ -443,7 +462,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "5.2.2"
+                version = "6.0.0"
             )
         }
     }
@@ -483,7 +502,8 @@ private fun LudoCrownApp(
                 destination == AppDestination.SPECTATE_OR_REPLAY ||
                 destination == AppDestination.SUPER_ADMIN ||
                 destination == AppDestination.CASH_ARENA ||
-                destination == AppDestination.CASH_WALLET -> destination = AppDestination.MAIN_SHELL
+                destination == AppDestination.CASH_WALLET ||
+                destination == AppDestination.SUPPORT_CENTER -> destination = AppDestination.MAIN_SHELL
             destination == AppDestination.LUDO_GAME -> {
                 lanManager.stopAll()
                 cloudVoice.stopAll()
@@ -509,6 +529,15 @@ private fun LudoCrownApp(
                 }
             }
 
+            AppDestination.SUPPORT_CENTER -> {
+                SupportCenterScreen(
+                    profile = profile,
+                    dbApi = dbApi,
+                    onShowToast = { toastMsg = it },
+                    onBack = { destination = AppDestination.MAIN_SHELL }
+                )
+            }
+
             AppDestination.CASH_ARENA -> {
                 CashArenaScreen(
                     profile = profile,
@@ -522,7 +551,23 @@ private fun LudoCrownApp(
                             toastMsg = split.error
                             destination = AppDestination.CASH_WALLET
                         } else {
+                            val rc = cfg.roomCode ?: "CASH_${System.currentTimeMillis()}"
                             if (cfg.roomCode != null) cloudManager.joinRoomChannel(cfg.roomCode, profile.name)
+                            // Server-Side Cash Escrow Lock (Anti-Cheat + VIP Cashback eligibility!)
+                            dbApi.lockCashEscrowInMongo(
+                                playerId = playerId,
+                                playerName = profile.name,
+                                roomCode = rc,
+                                entryInr = cfg.cashEntryInr,
+                                prizePoolInr = cfg.cashPrizePoolInr,
+                                rakeInr = cfg.cashRakeInr,
+                                gameType = "LUDO_${cfg.variant.name}"
+                            ) { ok, escId, _ ->
+                                if (ok && escId.isNotBlank()) {
+                                    activeMatchConfig = activeMatchConfig?.copy(activeEscrowId = escId)
+                                }
+                            }
+                            restoredMatchState = null
                             activeMatchConfig = cfg
                             matchNonce++
                             destination = AppDestination.LUDO_GAME
@@ -606,7 +651,7 @@ private fun LudoCrownApp(
                         }
                     },
                     onApplyReferral = { code ->
-                        dbApi.applyReferralCode(playerId, code, adminConfig.referralBonusInr) { ok, msg, bonus ->
+                        dbApi.applyReferralCode(playerId, code, adminConfig.referralBonusInr, repo.deviceId) { ok, msg, bonus ->
                             if (ok) {
                                 repo.updateProfile { it.copy(referredBy = code, cashBonus = it.cashBonus + bonus) }
                                 rmgRepo.appendLocalTxn("REFERRAL_BONUS", bonus, "BONUS", "🎁 Referral Bonus ($code)")
@@ -772,6 +817,18 @@ private fun LudoCrownApp(
                             cloudManager = cloudManager,
                             cloudVoice = cloudVoice,
                             dbApi = dbApi,
+                            restoredState = restoredMatchState,
+                            onSaveRecovery = { rc, st ->
+                                val lj = gson.toJson(cfg)
+                                val sj = gson.toJson(st)
+                                repo.saveMatchRecovery(rc, lj, sj)
+                                dbApi.saveMatchRecoveryToMongo(rc, playerId, cfg.mySeatIndex.coerceAtLeast(0), lj, sj, active = true)
+                            },
+                            onClearRecovery = { rc ->
+                                repo.clearLocalMatchRecovery()
+                                dbApi.saveMatchRecoveryToMongo(rc, playerId, cfg.mySeatIndex.coerceAtLeast(0), "", "", active = false)
+                                restoredMatchState = null
+                            },
                             onSpendDiamonds = { cost ->
                                 if (profile.diamonds >= cost) {
                                     repo.addDiamonds(-cost)
@@ -806,6 +863,9 @@ private fun LudoCrownApp(
                                         else -> 0.0
                                     }
                                     if (cashWon > 0.0) {
+                                        if (cfg.activeEscrowId.isNotBlank()) {
+                                            dbApi.settleCashEscrowInMongo(cfg.activeEscrowId, cfg.roomCode ?: "", playerId, true, cashWon)
+                                        }
                                         creditCashWin(
                                             payoutInr = cashWon,
                                             rakeInr = cfg.cashRakeInr,
@@ -819,6 +879,9 @@ private fun LudoCrownApp(
                                         notifHelper.sendNotification("💵 Cash Ludo Victory!", "+${RmgWalletMath.formatInr(cashWon)} credited to Withdrawable Winnings!")
                                         toastMsg = "💵 WON ${RmgWalletMath.formatInr(cashWon)} CASH!"
                                     } else {
+                                        if (cfg.activeEscrowId.isNotBlank()) {
+                                            dbApi.settleCashEscrowInMongo(cfg.activeEscrowId, cfg.roomCode ?: "", playerId, false, 0.0)
+                                        }
                                         logCashLoss(cfg.cashEntryInr, "LUDO_CASH", "${cfg.seats.size}P ${cfg.variant.label}")
                                     }
                                 }
@@ -942,6 +1005,7 @@ private fun LudoCrownApp(
                 TournamentScreen(
                     profile = profile,
                     adminConfig = adminConfig,
+                    dbApi = dbApi,
                     currentRound = tournamentRound,
                     isCashCup = tournamentIsCashCup,
                     cashCupEntryInr = tournamentCashEntry,
@@ -956,12 +1020,27 @@ private fun LudoCrownApp(
                                 return@TournamentScreen
                             }
                         }
+                        restoredMatchState = null
                         activeMatchConfig = cfg
                         matchNonce++
                         destination = AppDestination.LUDO_GAME
                     },
+                    onEnterScheduledRoom = { rc ->
+                        dbApi.pollRoomByCode(rc) { room ->
+                            if (room != null && room.players.size >= 2) {
+                                val seat = room.players.firstOrNull { it.playerId.equals(playerId, true) }?.seatIndex ?: 0
+                                restoredMatchState = null
+                                activeMatchConfig = room.toGameLaunchConfig(playerId, seat)
+                                matchNonce++
+                                destination = AppDestination.LUDO_GAME
+                            } else {
+                                toastMsg = "⏳ Waiting for at least 2 real players to register in $rc!"
+                            }
+                        }
+                    },
                     onResetTournament = { tournamentRound = 0 },
                     onOpenWallet = { destination = AppDestination.CASH_WALLET },
+                    onShowToast = { toastMsg = it },
                     onBack = { destination = AppDestination.MAIN_SHELL }
                 )
             }
@@ -1157,6 +1236,7 @@ private fun LudoCrownApp(
                                 friends = friends,
                                 history = history,
                                 chatMessages = chatMessages,
+                                dbApi = dbApi,
                                 onSendMessage = { fid, txt -> repo.sendFriendMessage(fid, txt) },
                                 onAddFriend = { name ->
                                     repo.addFriendByName(name)
@@ -1165,7 +1245,24 @@ private fun LudoCrownApp(
                                 onChallengeFriend = { friend ->
                                     activeSetupModal = ActiveSetupModal.FRIENDS
                                     toastMsg = "🤝 Create a Real Room & share code with ${friend.name}!"
-                                }
+                                },
+                                onJoinInvitedRoom = { code ->
+                                    dbApi.joinPrivateRoom(code, playerId, profile.name) { ok, room, seatIdx, err ->
+                                        if (ok && room != null) {
+                                            if (room.players.size >= 2) {
+                                                restoredMatchState = null
+                                                activeMatchConfig = room.toGameLaunchConfig(playerId, seatIdx)
+                                                matchNonce++
+                                                destination = AppDestination.LUDO_GAME
+                                            } else {
+                                                toastMsg = "🎲 Room $code created! Waiting for friend to tap Join in chat!"
+                                            }
+                                        } else {
+                                            toastMsg = err.ifBlank { "Room $code not active" }
+                                        }
+                                    }
+                                },
+                                onShowToast = { toastMsg = it }
                             )
                         }
                     }
@@ -1334,6 +1431,10 @@ private fun LudoCrownApp(
                     activeReplayRecord = null
                     destination = AppDestination.SPECTATE_OR_REPLAY
                 },
+                onOpenSupport = {
+                    showSettings = false
+                    destination = AppDestination.SUPPORT_CENTER
+                },
                 onOpenSuperAdmin = {
                     showSettings = false
                     destination = AppDestination.SUPER_ADMIN
@@ -1464,6 +1565,7 @@ private fun LudoCrownApp(
             LeaderboardModal(
                 profile = profile,
                 liveCloudEntries = (mongoLeaderboard + cloudState.liveLeaderboard).distinctBy { it.name },
+                dbApi = dbApi,
                 onDismiss = { showLeaderboard = false }
             )
         }
@@ -1471,13 +1573,93 @@ private fun LudoCrownApp(
         if (showCloudAccount) {
             CloudAccountModal(
                 profile = profile,
+                deviceId = repo.deviceId,
+                dbApi = dbApi,
                 exportSyncCode = { repo.exportSyncCode() },
                 onImportSyncCode = { code -> repo.importSyncCode(code) },
-                onLoginAccount = { email, provider ->
-                    repo.updateProfile { it.copy(linkedEmail = email, loginProvider = provider) }
-                    cloudManager.syncCloudAccount(email, repo.exportSyncCode())
+                onAuthSuccess = { plObj, respMsg ->
+                    val ownedSet = mutableSetOf<String>()
+                    plObj.optJSONArray("ownedItems")?.let { arr ->
+                        for (i in 0 until arr.length()) ownedSet.add(arr.optString(i))
+                    }
+                    repo.applyFullCloudAccount(
+                        playerId = plObj.optString("playerId", profile.linkedEmail),
+                        name = plObj.optString("name", profile.name),
+                        userCode = plObj.optString("userCode", ""),
+                        loginProvider = plObj.optString("loginProvider", "Account"),
+                        coins = plObj.optInt("coins", profile.coins),
+                        diamonds = plObj.optInt("diamonds", profile.diamonds),
+                        level = plObj.optInt("level", profile.level),
+                        xp = plObj.optInt("xp", profile.xp),
+                        gamesPlayed = plObj.optInt("gamesPlayed", profile.gamesPlayed),
+                        gamesWon = plObj.optInt("gamesWon", profile.gamesWon),
+                        captures = plObj.optInt("captures", profile.captures),
+                        noAds = plObj.optBoolean("noAds", profile.noAds),
+                        kingPass = plObj.optBoolean("kingPassActive", profile.kingPassActive),
+                        cashDeposit = plObj.optDouble("cashDeposit", profile.cashDeposit),
+                        cashWinnings = plObj.optDouble("cashWinnings", profile.cashWinnings),
+                        cashBonus = plObj.optDouble("cashBonus", profile.cashBonus),
+                        kycStatus = plObj.optString("kycStatus", profile.kycStatus),
+                        referralCode = plObj.optString("referralCode", profile.referralCode),
+                        vipTier = plObj.optString("vipTier", "BRONZE"),
+                        vipCashbackPct = plObj.optInt("vipCashbackPct", 0),
+                        ownedItems = ownedSet
+                    )
+                    refreshMyRmg()
+                    toastMsg = "🔐 $respMsg"
+                    showCloudAccount = false
                 },
                 onDismiss = { showCloudAccount = false }
+            )
+        }
+
+        // Auto-Reconnect / Resume Active Match Popup (when on Main Shell!)
+        val rec = pendingRecovery
+        if (rec != null && destination == AppDestination.MAIN_SHELL && !adminConfig.maintenanceMode) {
+            MatchReconnectDialog(
+                roomCode = rec.roomCode,
+                onResume = {
+                    try {
+                        val parsedCfg = gson.fromJson(rec.launchConfigJson, GameLaunchConfig::class.java)
+                        val parsedState = gson.fromJson(rec.matchStateJson, com.ludocrown.app.engine.MatchState::class.java)
+                        if (parsedCfg != null && parsedState != null) {
+                            activeMatchConfig = parsedCfg
+                            restoredMatchState = parsedState
+                            pendingRecovery = null
+                            matchNonce++
+                            destination = AppDestination.LUDO_GAME
+                        } else {
+                            repo.clearLocalMatchRecovery()
+                            pendingRecovery = null
+                        }
+                    } catch (_: Exception) {
+                        repo.clearLocalMatchRecovery()
+                        pendingRecovery = null
+                    }
+                },
+                onDiscard = {
+                    repo.clearLocalMatchRecovery()
+                    dbApi.saveMatchRecoveryToMongo(rec.roomCode, playerId, 0, "", "", active = false)
+                    pendingRecovery = null
+                }
+            )
+        }
+
+        // Force / Optional App Auto-Update Popup (Live Controlled from Web Super Admin!)
+        val currentVer = BuildConfig.VERSION_NAME
+        val needsForceUpdate = adminConfig.forceUpdateEnabled &&
+            VersionChecker.compareSemVer(currentVer, adminConfig.minRequiredVersion) < 0
+        val hasOptionalUpdate = !dismissedOptionalUpdate &&
+            VersionChecker.compareSemVer(currentVer, adminConfig.latestAppVersion) < 0
+        if ((needsForceUpdate || hasOptionalUpdate) && destination == AppDestination.MAIN_SHELL) {
+            AppUpdateModal(
+                currentVersion = currentVer,
+                latestVersion = adminConfig.latestAppVersion,
+                releaseNotes = adminConfig.updateReleaseNotes,
+                downloadUrl = adminConfig.apkDownloadUrl,
+                forced = needsForceUpdate,
+                onOpenSuperAdmin = { destination = AppDestination.SUPER_ADMIN },
+                onDismiss = { dismissedOptionalUpdate = true }
             )
         }
 

@@ -788,6 +788,8 @@ private fun ComputerSetupFlow(
                 RoyalModalPanel(title = AppStrings.tr(profile.language, "select_game")) {
                     RadioPillOption("Classic  🎲", variant == LudoRuleVariant.CLASSIC, { variant = LudoRuleVariant.CLASSIC }, Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
+                    RadioPillOption("Supreme Score (4-Min Timed)  ⏱️", variant == LudoRuleVariant.SUPREME, { variant = LudoRuleVariant.SUPREME }, Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
                     RadioPillOption("Popular (Power-Ups)  🛡️", variant == LudoRuleVariant.POPULAR, { variant = LudoRuleVariant.POPULAR }, Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     RadioPillOption("Rush Mode  ⚡", variant == LudoRuleVariant.RUSH, { variant = LudoRuleVariant.RUSH }, Modifier.fillMaxWidth())

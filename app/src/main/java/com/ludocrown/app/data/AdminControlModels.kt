@@ -98,7 +98,14 @@ data class AdminLiveConfig(
     val cashHouseEdgePercent: Int = 0,
     // Real Multiplayer Strict Mode (Default OFF = zero fake bot matches!)
     val allowOnlineBotFill: Boolean = false,
-    val botFillWaitSeconds: Int = 25
+    val botFillWaitSeconds: Int = 25,
+    // v6.0 Pro Controls: Supreme Score Timer, Force Update & VIP Cashback
+    val supremeMatchSeconds: Int = 240,
+    val latestAppVersion: String = "6.0.0",
+    val forceUpdateEnabled: Boolean = false,
+    val apkDownloadUrl: String = "https://github.com/bavjihokam/ludo-crown-android/releases/latest",
+    val updateReleaseNotes: String = "Ludo Crown v6.0 Pro: Real Login, Supreme Score Mode, Live Chat, Support Desk & Live Tournaments!",
+    val vipCashbackEnabled: Boolean = true
 )
 
 class AdminRepository(context: Context) {

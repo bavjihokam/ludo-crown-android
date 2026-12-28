@@ -55,6 +55,9 @@ data class ServerWalletSync(
     val referralCode: String,
     val banned: Boolean = false,
     val muted: Boolean = false,
+    val userCode: String = "",
+    val vipTier: String = "BRONZE",
+    val vipCashbackPct: Int = 0,
     val claimedGrants: List<PendingGrantItem> = emptyList()
 )
 
@@ -113,6 +116,7 @@ class CloudDatabaseApi(context: Context) {
     fun syncPlayerToMongo(
         profile: PlayerProfile,
         appliedGrantIds: List<String> = emptyList(),
+        deviceId: String = "",
         onAuthoritative: ((ServerWalletSync) -> Unit)? = null
     ) {
         val base = _status.value.apiBaseUrl
@@ -123,6 +127,7 @@ class CloudDatabaseApi(context: Context) {
                     put("name", profile.name)
                     put("linkedEmail", profile.linkedEmail)
                     put("loginProvider", profile.loginProvider)
+                    if (deviceId.isNotBlank()) put("deviceId", deviceId)
                     put("level", profile.level)
                     put("xp", profile.xp)
                     put("coins", profile.coins)
@@ -184,6 +189,9 @@ class CloudDatabaseApi(context: Context) {
                                 referralCode = pl.optString("referralCode", profile.referralCode),
                                 banned = pl.optBoolean("banned", false),
                                 muted = pl.optBoolean("muted", false),
+                                userCode = pl.optString("userCode", profile.userCode),
+                                vipTier = pl.optString("vipTier", profile.vipTier),
+                                vipCashbackPct = pl.optInt("vipCashbackPct", profile.vipCashbackPct),
                                 claimedGrants = claimed
                             )
                         )
@@ -608,6 +616,7 @@ class CloudDatabaseApi(context: Context) {
         playerId: String,
         code: String,
         defaultBonus: Int,
+        deviceId: String = "",
         onResult: (ok: Boolean, msg: String, bonusInr: Double) -> Unit
     ) {
         val base = _status.value.apiBaseUrl
@@ -616,6 +625,7 @@ class CloudDatabaseApi(context: Context) {
                 val body = JSONObject().apply {
                     put("playerId", playerId)
                     put("referralCode", code)
+                    if (deviceId.isNotBlank()) put("deviceId", deviceId)
                 }
                 val req = Request.Builder()
                     .url("$base/api/rmg/referral")
@@ -1237,12 +1247,15 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun publishLiveMatchToMongo(snapshotJson: String) {
+    fun publishLiveMatchToMongo(snapshotJson: String, roomCode: String = "") {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
+                val snapObj = JSONObject(snapshotJson)
+                val rc = roomCode.ifBlank { snapObj.optString("roomCode", "LOCAL_DEFAULT") }
                 val body = JSONObject().apply {
-                    put("snapshot", JSONObject(snapshotJson))
+                    put("roomCode", rc)
+                    put("snapshot", snapObj)
                 }
                 val req = Request.Builder()
                     .url("$base/api/match/live")
@@ -1255,18 +1268,17 @@ class CloudDatabaseApi(context: Context) {
     }
 
     /**
-     * Fast synchronous fetch of authoritative Admin rigged dice & pending commands from MongoDB `/api/match/live`.
-     * Called on Dispatchers.IO in parallel with the 330ms dice tumble animation so commands set in Chrome on the
-     * SAME phone are NEVER lost when MQTT pauses in the background!
+     * Fast synchronous fetch of authoritative Room-Scoped Admin rigged dice & pending commands from MongoDB `/api/match/live`.
      */
-    fun fetchLiveAdminControlsSync(): LiveAdminControlState? {
+    fun fetchLiveAdminControlsSync(roomCode: String = ""): LiveAdminControlState? {
         val base = _status.value.apiBaseUrl
         return try {
             val fastClient = client.newBuilder()
                 .connectTimeout(1500, TimeUnit.MILLISECONDS)
                 .readTimeout(1500, TimeUnit.MILLISECONDS)
                 .build()
-            val req = Request.Builder().url("$base/api/match/live").get().build()
+            val qs = if (roomCode.isNotBlank()) "?roomCode=${enc(roomCode)}" else ""
+            val req = Request.Builder().url("$base/api/match/live$qs").header("Cache-Control", "no-cache").get().build()
             fastClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val root = JSONObject(resp.body?.string() ?: "{}")
@@ -1304,11 +1316,12 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun setAdminDiceInMongo(seatIndex: Int, value: Int, repeatLock: Boolean) {
+    fun setAdminDiceInMongo(seatIndex: Int, value: Int, repeatLock: Boolean, roomCode: String = "") {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
                 val body = JSONObject().apply {
+                    if (roomCode.isNotBlank()) put("roomCode", roomCode)
                     put("action", "SET_PLAYER_DICE")
                     put("seatIndex", seatIndex)
                     put("value", value)
@@ -1324,11 +1337,14 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun clearAllAdminDiceInMongo() {
+    fun clearAllAdminDiceInMongo(roomCode: String = "") {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val body = JSONObject().apply { put("action", "CLEAR_ALL_DICE") }
+                val body = JSONObject().apply {
+                    if (roomCode.isNotBlank()) put("roomCode", roomCode)
+                    put("action", "CLEAR_ALL_DICE")
+                }
                 val req = Request.Builder()
                     .url("$base/api/match/live")
                     .patch(body.toString().toRequestBody(jsonType))
@@ -1339,11 +1355,12 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun consumeAdminDiceInMongo(seatIndex: Int) {
+    fun consumeAdminDiceInMongo(seatIndex: Int, roomCode: String = "") {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
                 val body = JSONObject().apply {
+                    if (roomCode.isNotBlank()) put("roomCode", roomCode)
                     put("action", "CONSUME_DICE")
                     put("seatIndex", seatIndex)
                 }
@@ -1357,7 +1374,7 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun ackAdminCommandsInMongo(ids: List<String>) {
+    fun ackAdminCommandsInMongo(ids: List<String>, roomCode: String = "") {
         if (ids.isEmpty()) return
         val base = _status.value.apiBaseUrl
         scope.launch {
@@ -1365,6 +1382,7 @@ class CloudDatabaseApi(context: Context) {
                 val arr = org.json.JSONArray()
                 ids.forEach { arr.put(it) }
                 val body = JSONObject().apply {
+                    if (roomCode.isNotBlank()) put("roomCode", roomCode)
                     put("action", "ACK_COMMANDS")
                     put("ids", arr)
                 }
@@ -1373,6 +1391,515 @@ class CloudDatabaseApi(context: Context) {
                     .patch(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ==================== v6.0 PRO APIs: AUTH, RECONNECT, ESCROW, SOCIAL, SUPPORT, TOURNAMENTS, WEEKLY ====================
+
+    fun authAccount(
+        action: String, // REGISTER | LOGIN | LINK_GUEST
+        identifier: String,
+        password: String,
+        name: String,
+        deviceId: String,
+        oldPlayerId: String,
+        profile: PlayerProfile,
+        onResult: (ok: Boolean, msg: String, playerObj: JSONObject?) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", action)
+                    put("identifier", identifier)
+                    put("password", password)
+                    put("name", name)
+                    put("deviceId", deviceId)
+                    put("oldPlayerId", oldPlayerId)
+                    put("coins", profile.coins)
+                    put("diamonds", profile.diamonds)
+                    put("level", profile.level)
+                    put("xp", profile.xp)
+                    put("gamesPlayed", profile.gamesPlayed)
+                    put("gamesWon", profile.gamesWon)
+                    put("captures", profile.captures)
+                }
+                val req = Request.Builder().url("$base/api/auth").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string() ?: "{}"
+                    val root = JSONObject(txt)
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        onResult(true, root.optString("message", "Success!"), root.optJSONObject("player"))
+                    } else {
+                        onResult(false, root.optString("error", "Auth failed (${resp.code})"), null)
+                    }
+                }
+            } catch (_: Exception) {
+                onResult(false, "Network error — check internet connection", null)
+            }
+        }
+    }
+
+    fun saveMatchRecoveryToMongo(roomCode: String, playerId: String, seatIndex: Int, launchJson: String, stateJson: String, active: Boolean = true) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("roomCode", roomCode)
+                    put("playerId", playerId)
+                    put("seatIndex", seatIndex)
+                    put("launchConfigJson", launchJson)
+                    put("matchStateJson", stateJson)
+                    put("active", active)
+                }
+                val req = Request.Builder().url("$base/api/match/reconnect").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun checkMatchRecoveryFromMongo(playerId: String, onLoaded: (MatchRecoveryPayload?) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/match/reconnect?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val rec = JSONObject(resp.body?.string() ?: "{}").optJSONObject("recovery")
+                        if (rec != null && rec.optString("launchConfigJson").isNotBlank() && rec.optString("matchStateJson").isNotBlank()) {
+                            val disc = mutableListOf<Int>()
+                            rec.optJSONArray("disconnectedSeats")?.let { arr ->
+                                for (i in 0 until arr.length()) disc.add(arr.optInt(i))
+                            }
+                            onLoaded(
+                                MatchRecoveryPayload(
+                                    roomCode = rec.optString("roomCode"),
+                                    launchConfigJson = rec.optString("launchConfigJson"),
+                                    matchStateJson = rec.optString("matchStateJson"),
+                                    disconnectedSeats = disc
+                                )
+                            )
+                        } else onLoaded(null)
+                    }
+                }
+            } catch (_: Exception) {
+                onLoaded(null)
+            }
+        }
+    }
+
+    fun lockCashEscrowInMongo(
+        playerId: String,
+        playerName: String,
+        roomCode: String,
+        entryInr: Double,
+        prizePoolInr: Double,
+        rakeInr: Double,
+        gameType: String,
+        onResult: (ok: Boolean, escrowId: String, error: String) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("playerId", playerId)
+                    put("playerName", playerName)
+                    put("roomCode", roomCode)
+                    put("entryInr", entryInr)
+                    put("prizePoolInr", prizePoolInr)
+                    put("rakeInr", rakeInr)
+                    put("gameType", gameType)
+                }
+                val req = Request.Builder().url("$base/api/rmg/escrow").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        onResult(true, root.optJSONObject("escrow")?.optString("escrowId", "") ?: "", "")
+                    } else {
+                        onResult(false, "", root.optString("error", "Escrow lock skipped"))
+                    }
+                }
+            } catch (_: Exception) {
+                onResult(false, "", "Offline")
+            }
+        }
+    }
+
+    fun settleCashEscrowInMongo(escrowId: String, roomCode: String, playerId: String, won: Boolean, payoutInr: Double) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "SETTLE")
+                    put("escrowId", escrowId)
+                    put("roomCode", roomCode)
+                    put("playerId", playerId)
+                    put("won", won)
+                    put("payoutInr", payoutInr)
+                }
+                val req = Request.Builder().url("$base/api/rmg/escrow").patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun fetchSocialFromMongo(
+        playerId: String,
+        search: String = "",
+        onLoaded: (friends: List<FriendEntry>, incoming: List<FriendEntry>, searchRes: List<SocialSearchUser>) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val qs = "playerId=${enc(playerId)}" + if (search.isNotBlank()) "&search=${enc(search)}" else ""
+                val req = Request.Builder().url("$base/api/social?$qs").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val root = JSONObject(resp.body?.string() ?: "{}")
+                        fun parseFriends(key: String): List<FriendEntry> {
+                            val list = mutableListOf<FriendEntry>()
+                            val arr = root.optJSONArray(key) ?: return list
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                list.add(
+                                    FriendEntry(
+                                        id = o.optString("playerId", o.optString("id")),
+                                        name = o.optString("name", "Player"),
+                                        avatarEmoji = o.optString("avatarEmoji", "🤴"),
+                                        level = o.optInt("level", 1),
+                                        online = o.optBoolean("online", false),
+                                        lastMessage = o.optString("lastMessage", ""),
+                                        userCode = o.optString("userCode", ""),
+                                        status = o.optString("status", "ACCEPTED")
+                                    )
+                                )
+                            }
+                            return list
+                        }
+                        val found = mutableListOf<SocialSearchUser>()
+                        root.optJSONArray("searchResults")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                found.add(
+                                    SocialSearchUser(
+                                        playerId = o.optString("playerId"),
+                                        userCode = o.optString("userCode"),
+                                        name = o.optString("name"),
+                                        level = o.optInt("level", 1),
+                                        gamesWon = o.optInt("gamesWon", 0),
+                                        online = o.optBoolean("online", false)
+                                    )
+                                )
+                            }
+                        }
+                        onLoaded(parseFriends("friends"), parseFriends("incomingRequests"), found)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun sendFriendRequestMongo(fromId: String, target: String, onDone: (Boolean, String) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "SEND_REQUEST")
+                    put("fromId", fromId)
+                    put("target", target)
+                }
+                val req = Request.Builder().url("$base/api/social").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) onDone(true, root.optString("message", "Sent!"))
+                    else onDone(false, root.optString("error", "Player not found"))
+                }
+            } catch (_: Exception) { onDone(false, "Offline") }
+        }
+    }
+
+    fun respondFriendRequestMongo(playerId: String, peerId: String, accept: Boolean, onDone: (Boolean) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", if (accept) "ACCEPT_REQUEST" else "REJECT_REQUEST")
+                    put("playerId", playerId)
+                    put("peerId", peerId)
+                }
+                val req = Request.Builder().url("$base/api/social").patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { onDone(it.isSuccessful) }
+            } catch (_: Exception) { onDone(false) }
+        }
+    }
+
+    fun fetchChatThreadMongo(playerId: String, peerId: String, onLoaded: (List<ChatMsg>) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder()
+                    .url("$base/api/social?playerId=${enc(playerId)}&peerId=${enc(peerId)}")
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONObject(resp.body?.string() ?: "{}").optJSONArray("messages") ?: return@use
+                        val list = mutableListOf<ChatMsg>()
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            list.add(
+                                ChatMsg(
+                                    id = o.optString("msgId", "$i"),
+                                    sender = o.optString("fromName", "Player"),
+                                    isMe = o.optString("fromId").equals(playerId, true),
+                                    text = o.optString("text", ""),
+                                    timeLabel = o.optString("createdAt", "").take(16).replace("T", " "),
+                                    inviteRoomCode = o.optString("inviteRoomCode", ""),
+                                    inviteModeLabel = o.optString("inviteModeLabel", "")
+                                )
+                            )
+                        }
+                        onLoaded(list)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun sendChatMsgMongo(
+        fromId: String,
+        fromName: String,
+        toId: String,
+        text: String,
+        inviteRoomCode: String = "",
+        inviteModeLabel: String = "",
+        onDone: (Boolean) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "SEND_MESSAGE")
+                    put("fromId", fromId)
+                    put("fromName", fromName)
+                    put("toId", toId)
+                    put("text", text)
+                    if (inviteRoomCode.isNotBlank()) put("inviteRoomCode", inviteRoomCode)
+                    if (inviteModeLabel.isNotBlank()) put("inviteModeLabel", inviteModeLabel)
+                }
+                val req = Request.Builder().url("$base/api/social").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { onDone(it.isSuccessful) }
+            } catch (_: Exception) { onDone(false) }
+        }
+    }
+
+    fun fetchSupportTicketsMongo(playerId: String, onLoaded: (List<SupportTicketItem>) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/support?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONObject(resp.body?.string() ?: "{}").optJSONArray("tickets") ?: return@use
+                        val list = mutableListOf<SupportTicketItem>()
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            val msgs = mutableListOf<SupportTicketMsg>()
+                            o.optJSONArray("messages")?.let { mArr ->
+                                for (j in 0 until mArr.length()) {
+                                    val mo = mArr.getJSONObject(j)
+                                    msgs.add(
+                                        SupportTicketMsg(
+                                            sender = mo.optString("sender", "PLAYER"),
+                                            senderName = mo.optString("senderName", "Player"),
+                                            text = mo.optString("text", ""),
+                                            createdAt = mo.optString("createdAt", "").take(16).replace("T", " ")
+                                        )
+                                    )
+                                }
+                            }
+                            list.add(
+                                SupportTicketItem(
+                                    ticketId = o.optString("ticketId"),
+                                    category = o.optString("category", "OTHER"),
+                                    refCode = o.optString("refCode", ""),
+                                    subject = o.optString("subject", "Help"),
+                                    status = o.optString("status", "OPEN"),
+                                    refundedInr = o.optDouble("refundedInr", 0.0),
+                                    messages = msgs
+                                )
+                            )
+                        }
+                        onLoaded(list)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun createSupportTicketMongo(
+        playerId: String,
+        playerName: String,
+        category: String,
+        refCode: String,
+        subject: String,
+        message: String,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("playerId", playerId)
+                    put("playerName", playerName)
+                    put("category", category)
+                    put("refCode", refCode)
+                    put("subject", subject)
+                    put("message", message)
+                }
+                val req = Request.Builder().url("$base/api/support").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        onDone(true, "🎧 Ticket ${root.optJSONObject("ticket")?.optString("ticketId")} Created!")
+                    } else onDone(false, root.optString("error", "Failed to create ticket"))
+                }
+            } catch (_: Exception) { onDone(false, "Offline") }
+        }
+    }
+
+    fun replySupportTicketMongo(ticketId: String, text: String, onDone: (Boolean) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("ticketId", ticketId)
+                    put("action", "REPLY")
+                    put("sender", "PLAYER")
+                    put("text", text)
+                }
+                val req = Request.Builder().url("$base/api/support").patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { onDone(it.isSuccessful) }
+            } catch (_: Exception) { onDone(false) }
+        }
+    }
+
+    fun fetchScheduledTournamentsMongo(myPlayerId: String, onLoaded: (List<ScheduledTournamentItem>) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/tournaments").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONObject(resp.body?.string() ?: "{}").optJSONArray("tournaments") ?: return@use
+                        val list = mutableListOf<ScheduledTournamentItem>()
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            val pNames = mutableListOf<String>()
+                            var joined = false
+                            o.optJSONArray("participants")?.let { pArr ->
+                                for (j in 0 until pArr.length()) {
+                                    val po = pArr.getJSONObject(j)
+                                    pNames.add(po.optString("playerName", "Player"))
+                                    if (po.optString("playerId").equals(myPlayerId, true)) joined = true
+                                }
+                            }
+                            list.add(
+                                ScheduledTournamentItem(
+                                    tournamentId = o.optString("tournamentId"),
+                                    title = o.optString("title", "Royal Cup"),
+                                    variant = o.optString("variant", "SUPREME"),
+                                    isCash = o.optBoolean("isCash", false),
+                                    entryInr = o.optInt("entryInr", 0),
+                                    maxPlayers = o.optInt("maxPlayers", 8),
+                                    prizePoolInr = o.optInt("prizePoolInr", 0),
+                                    prizePoolCoins = o.optInt("prizePoolCoins", 10000),
+                                    roomCode = o.optString("roomCode", ""),
+                                    status = o.optString("status", "OPEN"),
+                                    startsAtIso = o.optString("startsAt", "").take(16).replace("T", " "),
+                                    participantsCount = pNames.size,
+                                    isRegisteredByMe = joined,
+                                    participantNames = pNames
+                                )
+                            )
+                        }
+                        onLoaded(list)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun joinScheduledTournamentMongo(tournamentId: String, playerId: String, playerName: String, onDone: (Boolean, String, String) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "JOIN")
+                    put("tournamentId", tournamentId)
+                    put("playerId", playerId)
+                    put("playerName", playerName)
+                }
+                val req = Request.Builder().url("$base/api/tournaments").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        val rc = root.optJSONObject("tournament")?.optString("roomCode", "") ?: ""
+                        onDone(true, root.optString("message", "Registered!"), rc)
+                    } else onDone(false, root.optString("error", "Could not join"), "")
+                }
+            } catch (_: Exception) { onDone(false, "Offline", "") }
+        }
+    }
+
+    fun fetchWeeklyLeaderboardMongo(playerId: String, onLoaded: (List<WeeklyLeaderboardEntry>, String, Int, Double) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder().url("$base/api/leaderboard/weekly?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val root = JSONObject(resp.body?.string() ?: "{}")
+                        val list = mutableListOf<WeeklyLeaderboardEntry>()
+                        root.optJSONArray("leaderboard")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                list.add(
+                                    WeeklyLeaderboardEntry(
+                                        rank = o.optInt("rank", i + 1),
+                                        playerId = o.optString("playerId"),
+                                        userCode = o.optString("userCode"),
+                                        name = o.optString("name"),
+                                        country = o.optString("country", "IN"),
+                                        wins = o.optInt("wins", 0),
+                                        weeklyWins = o.optInt("weeklyWins", 0),
+                                        coins = o.optInt("coins", 0),
+                                        vipTier = o.optString("vipTier", "BRONZE"),
+                                        vipCashbackPct = o.optInt("vipCashbackPct", 0),
+                                        prizeInr = o.optInt("prizeInr", 0),
+                                        prizeCoins = o.optInt("prizeCoins", 0)
+                                    )
+                                )
+                            }
+                        }
+                        val vipObj = root.optJSONObject("myVip")
+                        onLoaded(
+                            list,
+                            vipObj?.optString("tier", "BRONZE") ?: "BRONZE",
+                            vipObj?.optInt("cashbackPct", 0) ?: 0,
+                            vipObj?.optDouble("lifetimeWagerInr", 0.0) ?: 0.0
+                        )
+                    }
+                }
             } catch (_: Exception) {
             }
         }

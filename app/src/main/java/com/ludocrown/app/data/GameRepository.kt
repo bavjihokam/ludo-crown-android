@@ -126,6 +126,41 @@ class GameRepository(context: Context) {
     private val _profile = MutableStateFlow(loadProfile())
     val profile: StateFlow<PlayerProfile> = _profile.asStateFlow()
 
+    val deviceId: String by lazy {
+        prefs.getString("device_uuid", null) ?: run {
+            val fresh = "DEV_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12).uppercase()
+            prefs.edit().putString("device_uuid", fresh).apply()
+            fresh
+        }
+    }
+
+    fun saveMatchRecovery(roomCode: String, launchJson: String, stateJson: String) {
+        prefs.edit()
+            .putString("rec_room_code", roomCode)
+            .putString("rec_launch_json", launchJson)
+            .putString("rec_state_json", stateJson)
+            .putLong("rec_saved_ms", System.currentTimeMillis())
+            .apply()
+    }
+
+    fun loadLocalMatchRecovery(): MatchRecoveryPayload? {
+        val savedAt = prefs.getLong("rec_saved_ms", 0L)
+        if (System.currentTimeMillis() - savedAt > 10 * 60 * 1000L) return null
+        val rc = prefs.getString("rec_room_code", null) ?: return null
+        val lj = prefs.getString("rec_launch_json", null) ?: return null
+        val sj = prefs.getString("rec_state_json", null) ?: return null
+        return MatchRecoveryPayload(rc, lj, sj)
+    }
+
+    fun clearLocalMatchRecovery() {
+        prefs.edit()
+            .remove("rec_room_code")
+            .remove("rec_launch_json")
+            .remove("rec_state_json")
+            .remove("rec_saved_ms")
+            .apply()
+    }
+
     private val _history = MutableStateFlow(loadHistory())
     val history: StateFlow<List<MatchRecord>> = _history.asStateFlow()
 
@@ -244,7 +279,10 @@ class GameRepository(context: Context) {
         kycStatus: String,
         referralCode: String,
         noAds: Boolean = false,
-        kingPass: Boolean = false
+        kingPass: Boolean = false,
+        userCode: String = "",
+        vipTier: String = "",
+        vipCashbackPct: Int = -1
     ) = updateProfile { cur ->
         cur.copy(
             cashDeposit = cashDeposit.coerceAtLeast(0.0),
@@ -253,7 +291,58 @@ class GameRepository(context: Context) {
             kycStatus = kycStatus.ifBlank { cur.kycStatus },
             referralCode = referralCode.ifBlank { cur.referralCode },
             noAds = cur.noAds || noAds,
-            kingPassActive = cur.kingPassActive || kingPass
+            kingPassActive = cur.kingPassActive || kingPass,
+            userCode = userCode.ifBlank { cur.userCode },
+            vipTier = vipTier.ifBlank { cur.vipTier },
+            vipCashbackPct = if (vipCashbackPct >= 0) vipCashbackPct else cur.vipCashbackPct
+        )
+    }
+
+    fun applyFullCloudAccount(
+        playerId: String,
+        name: String,
+        userCode: String,
+        loginProvider: String,
+        coins: Int,
+        diamonds: Int,
+        level: Int,
+        xp: Int,
+        gamesPlayed: Int,
+        gamesWon: Int,
+        captures: Int,
+        noAds: Boolean,
+        kingPass: Boolean,
+        cashDeposit: Double,
+        cashWinnings: Double,
+        cashBonus: Double,
+        kycStatus: String,
+        referralCode: String,
+        vipTier: String,
+        vipCashbackPct: Int,
+        ownedItems: Set<String>
+    ) = updateProfile { cur ->
+        cur.copy(
+            linkedEmail = playerId,
+            name = name.ifBlank { cur.name },
+            userCode = userCode.ifBlank { cur.userCode },
+            loginProvider = loginProvider.ifBlank { "Account" },
+            coins = coins.coerceAtLeast(0),
+            diamonds = diamonds.coerceAtLeast(0),
+            level = level.coerceAtLeast(1),
+            xp = xp.coerceAtLeast(0),
+            gamesPlayed = gamesPlayed.coerceAtLeast(0),
+            gamesWon = gamesWon.coerceAtLeast(0),
+            captures = captures.coerceAtLeast(0),
+            noAds = noAds,
+            kingPassActive = kingPass,
+            cashDeposit = cashDeposit.coerceAtLeast(0.0),
+            cashWinnings = cashWinnings.coerceAtLeast(0.0),
+            cashBonus = cashBonus.coerceAtLeast(0.0),
+            kycStatus = kycStatus.ifBlank { "UNVERIFIED" },
+            referralCode = referralCode.ifBlank { cur.referralCode },
+            vipTier = vipTier.ifBlank { "BRONZE" },
+            vipCashbackPct = vipCashbackPct.coerceAtLeast(0),
+            ownedItems = cur.ownedItems + ownedItems
         )
     }
 

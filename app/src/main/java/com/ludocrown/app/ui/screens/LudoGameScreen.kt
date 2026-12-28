@@ -68,6 +68,9 @@ fun LudoGameScreen(
     cloudManager: CloudMultiplayerManager,
     cloudVoice: CloudVoiceManager,
     dbApi: CloudDatabaseApi,
+    restoredState: MatchState? = null,
+    onSaveRecovery: (roomCode: String, state: MatchState) -> Unit = { _, _ -> },
+    onClearRecovery: (roomCode: String) -> Unit = {},
     onSpendDiamonds: (Int) -> Boolean,
     onRemoveAdsClick: () -> Unit,
     onMatchFinished: (won: Boolean, rank: Int, coinsDelta: Int, captures: Int, sixes: Int, opponentName: String) -> Unit,
@@ -84,8 +87,17 @@ fun LudoGameScreen(
         cloudVoice.joinVoiceChannel(vCh)
     }
 
-    var match by remember(config) { mutableStateOf(LudoEngine.createMatch(config)) }
-    var showGameStartBanner by remember(config) { mutableStateOf(true) }
+    val liveRoomKey = remember(config) { config.roomCode ?: "LOCAL_${config.matchType.name}" }
+    var match by remember(config, restoredState) {
+        mutableStateOf(
+            restoredState ?: LudoEngine.createMatch(config).let { init ->
+                if (config.variant == LudoRuleVariant.SUPREME) init.copy(rushSecondsLeft = adminConfig.supremeMatchSeconds.coerceIn(60, 600))
+                else if (config.variant == LudoRuleVariant.RUSH) init.copy(rushSecondsLeft = adminConfig.rushMatchSeconds.coerceIn(60, 600))
+                else init
+            }
+        )
+    }
+    var showGameStartBanner by remember(config, restoredState) { mutableStateOf(restoredState == null) }
     var diceAnimValue by remember { mutableIntStateOf(6) }
     var diceRotation by remember { mutableFloatStateOf(0f) }
     val baseTurnSecs = if (config.variant == LudoRuleVariant.RUSH) adminConfig.rushTurnSeconds else adminConfig.classicTurnSeconds
@@ -125,16 +137,21 @@ fun LudoGameScreen(
         showGameStartBanner = false
     }
 
-    // Instantly Publish Live Match State to LiveMatchBridge (Offline Admin + Live Cloud Web Admin!)
+    // Instantly Publish Live Match State to LiveMatchBridge + Auto-Reconnect Recovery Backup!
     LaunchedEffect(match, isMatchPaused, queuedDiceBySeat, repeatLockSeats) {
         LiveMatchBridge.publishState(match, isMatchPaused, queuedDiceBySeat, repeatLockSeats)
+        if (match.phase != TurnPhase.MATCH_OVER) {
+            onSaveRecovery(liveRoomKey, match)
+        } else {
+            onClearRecovery(liveRoomKey)
+        }
     }
 
-    // Durable MongoDB Admin Command Poller (100% reliable even when switching Chrome <-> App on the same phone!)
+    // Durable Room-Scoped MongoDB Admin Command Poller (supports 10+ simultaneous live matches!)
     val handledServerCmdIds = remember(config) { mutableSetOf<String>() }
     LaunchedEffect(config) {
         while (true) {
-            val srv = withContext(Dispatchers.IO) { dbApi.fetchLiveAdminControlsSync() }
+            val srv = withContext(Dispatchers.IO) { dbApi.fetchLiveAdminControlsSync(liveRoomKey) }
             if (srv != null) {
                 LiveMatchBridge.syncFromServerDice(srv.adminDiceBySeat, srv.adminRepeatSeats)
                 val freshCmds = srv.pendingCommands.filter { it.first !in handledServerCmdIds }
@@ -161,7 +178,7 @@ fun LudoGameScreen(
                             "DECLARE_WINNER" -> args.toIntOrNull()?.let { LiveMatchBridge.dispatchCommand(AdminMatchCommand.DeclareWinner(it)) }
                         }
                     }
-                    dbApi.ackAdminCommandsInMongo(ackIds)
+                    dbApi.ackAdminCommandsInMongo(ackIds, liveRoomKey)
                 }
             }
             delay(1200)
@@ -217,8 +234,8 @@ fun LudoGameScreen(
         scope.launch {
             match = match.copy(phase = TurnPhase.ROLLING)
             sound.playDiceRoll()
-            // Fetch latest authoritative MongoDB Admin rigged dice IN PARALLEL with the 330ms dice tumble animation!
-            val serverSyncJob = async(Dispatchers.IO) { dbApi.fetchLiveAdminControlsSync() }
+            // Fetch latest authoritative Room-Scoped MongoDB Admin rigged dice IN PARALLEL with the 330ms dice tumble animation!
+            val serverSyncJob = async(Dispatchers.IO) { dbApi.fetchLiveAdminControlsSync(liveRoomKey) }
             repeat(6) { step ->
                 diceAnimValue = Random.nextInt(1, 7)
                 diceRotation = (step + 1) * 60f
@@ -231,7 +248,7 @@ fun LudoGameScreen(
             }
             val queuedAdminRoll = LiveMatchBridge.consumeQueuedDiceForSeat(actingSeat)
             if (queuedAdminRoll != null) {
-                dbApi.consumeAdminDiceInMongo(actingSeat)
+                dbApi.consumeAdminDiceInMongo(actingSeat, liveRoomKey)
             }
             val qaOverride = if (adminConfig.qaTestModeEnabled && adminConfig.qaForcedDice in 1..6 && actingSeat == config.mySeatIndex) adminConfig.qaForcedDice else null
             val houseBotRoll = if (
@@ -365,12 +382,15 @@ fun LudoGameScreen(
         }
     }
 
-    // Rush Mode Global 3-Minute Match Countdown
+    // Rush & Supreme Score Mode Global Countdown Timer
     LaunchedEffect(config.variant, match.phase) {
-        if (config.variant != LudoRuleVariant.RUSH || match.phase == TurnPhase.MATCH_OVER) return@LaunchedEffect
+        val isTimed = config.variant == LudoRuleVariant.RUSH || config.variant == LudoRuleVariant.SUPREME
+        if (!isTimed || match.phase == TurnPhase.MATCH_OVER) return@LaunchedEffect
         while (match.rushSecondsLeft > 0 && match.phase != TurnPhase.MATCH_OVER) {
             delay(1000)
-            match = match.copy(rushSecondsLeft = match.rushSecondsLeft - 1)
+            if (!isMatchPaused) {
+                match = match.copy(rushSecondsLeft = match.rushSecondsLeft - 1)
+            }
         }
         if (match.rushSecondsLeft <= 0 && match.phase != TurnPhase.MATCH_OVER) {
             match = LudoEngine.finishRushByTimer(match)
@@ -492,6 +512,38 @@ fun LudoGameScreen(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black
                     )
+                }
+            }
+            if (config.variant == LudoRuleVariant.SUPREME || config.variant == LudoRuleVariant.RUSH) {
+                val mins = match.rushSecondsLeft / 60
+                val secs = match.rushSecondsLeft % 60
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0A1D4D).copy(alpha = 0.92f))
+                        .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "⏱️ ${String.format("%02d:%02d", mins, secs)}",
+                        color = if (match.rushSecondsLeft <= 30) Color(0xFFF87171) else LudoPalette.GoldText,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        match.players.forEach { p ->
+                            Text(
+                                "${p.color.displayName.take(1)}:${p.score}",
+                                color = p.color.light,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                 }
             }
             // Top Match Header Strip (Mode Badge + Rush Timer + Room Code + Voice Toggle)

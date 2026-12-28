@@ -26,10 +26,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.data.PlayerProfile
+import com.ludocrown.app.data.WeeklyLeaderboardEntry
+import com.ludocrown.app.network.CloudDatabaseApi
 import com.ludocrown.app.network.LiveLeaderboardEntry
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
@@ -280,9 +283,22 @@ fun DealsAndStoreModal(
 fun LeaderboardModal(
     profile: PlayerProfile,
     liveCloudEntries: List<LiveLeaderboardEntry> = emptyList(),
+    dbApi: CloudDatabaseApi,
     onDismiss: () -> Unit
 ) {
-    var scopeTab by remember { mutableIntStateOf(0) } // 0=GLOBAL, 1=INDIA, 2=WEEKLY
+    val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
+    var scopeTab by remember { mutableIntStateOf(2) } // Default to Weekly Cash Prizes!
+    var weeklyEntries by remember { mutableStateOf<List<WeeklyLeaderboardEntry>>(emptyList()) }
+    var myVipTier by remember { mutableStateOf(profile.vipTier) }
+    var myCashbackPct by remember { mutableIntStateOf(profile.vipCashbackPct) }
+
+    LaunchedEffect(myPlayerId) {
+        dbApi.fetchWeeklyLeaderboardMongo(myPlayerId) { list, tier, pct, _ ->
+            weeklyEntries = list
+            myVipTier = tier
+            myCashbackPct = pct
+        }
+    }
 
     data class RankRow(val name: String, val flag: String, val avatar: String, val wins: Int, val coins: Int, val isMe: Boolean = false)
 
@@ -333,7 +349,7 @@ fun LeaderboardModal(
                 .fillMaxHeight(0.82f)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf("🌍 GLOBAL", "🇮🇳 INDIA", "⚡ WEEKLY").forEachIndexed { idx, label ->
+                listOf("🌍 GLOBAL", "🇮🇳 INDIA", "🏆 WEEKLY ₹").forEachIndexed { idx, label ->
                     val sel = scopeTab == idx
                     Box(
                         modifier = Modifier
@@ -349,44 +365,97 @@ fun LeaderboardModal(
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF3B0764))
+                    .border(1.dp, LudoPalette.GoldGlow, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(rows) { idx, r ->
-                    val rank = idx + 1
-                    val medal = when (rank) {
-                        1 -> "🥇"
-                        2 -> "🥈"
-                        3 -> "🥉"
-                        else -> "#$rank"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (r.isMe) Color(0xFF1D4ED8) else Color(0xFF0A1D4D))
-                            .border(1.5.dp, if (r.isMe) LudoPalette.GoldGlow else Color(0xFF334155), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(medal, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 15.sp, modifier = Modifier.width(34.dp))
-                            Text(r.avatar, fontSize = 22.sp)
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    if (r.isMe) "${r.name} (YOU)" else r.name,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp
-                                )
-                                Text("${r.flag}  Wins: ${r.wins}", color = Color(0xFFBFDBFE), fontSize = 11.sp)
+                Text("👑 VIP TIER: $myVipTier", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                Text("Cashback: $myCashbackPct% on Rake", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 11.sp)
+            }
+            if (scopeTab == 2) {
+                Spacer(Modifier.height(6.dp))
+                Text("💰 Weekly Pool ₹850: 🥇 ₹500 • 🥈 ₹250 • 🥉 ₹100", color = Color(0xFFA7F3D0), fontWeight = FontWeight.Black, fontSize = 11.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            if (scopeTab == 2 && weeklyEntries.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(weeklyEntries) { _, w ->
+                        val isMe = w.playerId.equals(myPlayerId, true) || w.name.equals(profile.name, true)
+                        val medal = when (w.rank) { 1 -> "🥇"; 2 -> "🥈"; 3 -> "🥉"; else -> "#${w.rank}" }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isMe) Color(0xFF1D4ED8) else Color(0xFF0A1D4D))
+                                .border(1.5.dp, if (w.rank <= 3) LudoPalette.GoldGlow else Color(0xFF334155), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(medal, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 15.sp, modifier = Modifier.width(34.dp))
+                                Column {
+                                    Text("${w.name}${if (isMe) " (YOU)" else ""}", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                    Text("W:${w.weeklyWins} • ${w.vipTier} • 🪙${formatCoins(w.coins)}", color = Color(0xFFBFDBFE), fontSize = 10.sp)
+                                }
+                            }
+                            if (w.prizeInr > 0) {
+                                Text("💵 ₹${w.prizeInr}", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 13.sp)
+                            } else {
+                                Text("🪙 ${formatCoins(w.coins)}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
                             }
                         }
-                        Text("🪙 ${formatCoins(r.coins)}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(rows) { idx, r ->
+                        val rank = idx + 1
+                        val medal = when (rank) {
+                            1 -> "🥇"
+                            2 -> "🥈"
+                            3 -> "🥉"
+                            else -> "#$rank"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (r.isMe) Color(0xFF1D4ED8) else Color(0xFF0A1D4D))
+                                .border(1.5.dp, if (r.isMe) LudoPalette.GoldGlow else Color(0xFF334155), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(medal, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 15.sp, modifier = Modifier.width(34.dp))
+                                Text(r.avatar, fontSize = 22.sp)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        if (r.isMe) "${r.name} (YOU)" else r.name,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text("${r.flag}  Wins: ${r.wins}", color = Color(0xFFBFDBFE), fontSize = 11.sp)
+                                }
+                            }
+                            Text("🪙 ${formatCoins(r.coins)}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -400,15 +469,21 @@ fun LeaderboardModal(
 @Composable
 fun CloudAccountModal(
     profile: PlayerProfile,
+    deviceId: String,
+    dbApi: CloudDatabaseApi,
     exportSyncCode: () -> String,
     onImportSyncCode: (String) -> Boolean,
-    onLoginAccount: (email: String, provider: String) -> Unit,
+    onAuthSuccess: (org.json.JSONObject, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var email by remember { mutableStateOf(profile.linkedEmail) }
+    var isRegister by remember { mutableStateOf(profile.linkedEmail.isBlank()) }
+    var identifier by remember { mutableStateOf(profile.linkedEmail) }
+    var password by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf(profile.name) }
     var importCode by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -417,7 +492,7 @@ fun CloudAccountModal(
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
-            title = "☁️ ACCOUNT & CLOUD SYNC",
+            title = "🔐 REAL CLOUD ACCOUNT",
             ribbonRed = true,
             onClose = onDismiss,
             modifier = Modifier.padding(16.dp)
@@ -427,36 +502,88 @@ fun CloudAccountModal(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    if (profile.linkedEmail.isNotBlank()) "✅ Linked: ${profile.linkedEmail} (${profile.loginProvider})"
-                    else "Playing as Guest — Link account or copy Sync Code to backup progress!",
+                    if (profile.linkedEmail.isNotBlank())
+                        "✅ Logged In: ${profile.linkedEmail} • ID: ${profile.userCode.ifBlank { "Synced" }} • VIP: ${profile.vipTier}"
+                    else
+                        "Guest Mode — Register/Login with Phone or Email + Password so you NEVER lose Coins, ₹ Cash, or Skins!",
                     color = if (profile.linkedEmail.isNotBlank()) Color(0xFF4ADE80) else LudoPalette.GoldText,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(false to "🔑 LOGIN", true to "✨ REGISTER / LINK").forEach { (reg, lbl) ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isRegister == reg) LudoPalette.CardGoldMid else Color(0xFF0A1D4D))
+                                .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
+                                .clickable { isRegister = reg; msg = "" }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) { Text(lbl, color = if (isRegister == reg) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (isRegister) {
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { displayName = it },
+                        label = { Text("Display Name (e.g. Suresh)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Email / Google / Facebook ID") },
+                    value = identifier,
+                    onValueChange = { identifier = it },
+                    label = { Text("Mobile Number or Email ID") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    RoyalBluePillButton("G Google", {
-                        if (email.isNotBlank()) {
-                            onLoginAccount(email.trim(), "Google")
-                            msg = "✅ Linked with Google!"
-                        } else msg = "Enter your email above first"
-                    }, modifier = Modifier.weight(1f))
-                    RoyalGreenPillButton("f Facebook", {
-                        if (email.isNotBlank()) {
-                            onLoginAccount(email.trim(), "Facebook")
-                            msg = "✅ Linked with Facebook!"
-                        } else msg = "Enter your email above first"
-                    }, modifier = Modifier.weight(1f))
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password / 4+ Digit PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                RoyalGreenPillButton(
+                    text = if (busy) "⏳ CONNECTING..." else if (isRegister) "✨ CREATE & LINK ACCOUNT" else "🔑 LOGIN & RESTORE WALLET",
+                    onClick = {
+                        if (busy) return@RoyalGreenPillButton
+                        busy = true
+                        msg = ""
+                        dbApi.authAccount(
+                            action = if (isRegister) "REGISTER" else "LOGIN",
+                            identifier = identifier.trim(),
+                            password = password.trim(),
+                            name = displayName.trim(),
+                            deviceId = deviceId,
+                            oldPlayerId = profile.linkedEmail.ifBlank { profile.name },
+                            profile = profile
+                        ) { ok, respMsg, plObj ->
+                            busy = false
+                            msg = respMsg
+                            if (ok && plObj != null) {
+                                onAuthSuccess(plObj, respMsg)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (msg.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(msg, color = LudoPalette.GoldText, fontSize = 12.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
                 }
+
                 Spacer(Modifier.height(14.dp))
                 RoyalBluePillButton(
                     text = "📋 COPY BACKUP SYNC CODE",
@@ -464,31 +591,27 @@ fun CloudAccountModal(
                         val code = exportSyncCode()
                         val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cb.setPrimaryClip(ClipData.newPlainText("LudoCrownSync", code))
-                        msg = "✅ Sync Code copied! Paste on any phone to restore."
+                        msg = "✅ Sync Code copied!"
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = importCode,
                     onValueChange = { importCode = it },
-                    label = { Text("Paste Sync Code to Restore") },
+                    label = { Text("Or Paste Sync Code to Restore") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(6.dp))
-                RoyalGreenPillButton(
-                    text = "🔄 RESTORE PROGRESS",
+                RoyalBluePillButton(
+                    text = "🔄 RESTORE FROM CODE",
                     onClick = {
                         val ok = onImportSyncCode(importCode.trim())
                         msg = if (ok) "✅ Progress Restored!" else "❌ Invalid Sync Code"
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (msg.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(msg, color = LudoPalette.GoldText, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                }
             }
         }
     }

@@ -7,6 +7,7 @@ enum class BottomTab { HOME, EVENT, ADDA, INVENTORY, SOCIAL }
 enum class LudoRuleVariant(val label: String, val desc: String) {
     CLASSIC("Classic", "All 4 tokens must reach home. Roll 6 to exit yard."),
     POPULAR("Popular", "Classic Ludo + Dice Re-Roll & Shield Power-Ups using Diamonds!"),
+    SUPREME("Supreme Score", "Zupee-style! All 4 tokens open, +1/step, +56 capture/home, top score in 4 min wins!"),
     RUSH("Rush Mode", "Fast 10s turns! Start 1 token out, 2 tokens home or 3-min top score wins."),
     QUICK("Quick", "Start 1 token out! First to get 2 tokens home wins fast."),
     MASK("Mask Mode", "Mystery Masked opponents! Identities stay hidden until podium reveal.")
@@ -58,9 +59,10 @@ data class GameLaunchConfig(
     val cashEntryInr: Double = 0.0,
     val cashPrizePoolInr: Double = 0.0,
     val cashRakeInr: Double = 0.0,
-    // Real Multi-Device Multiplayer (v5.1)
+    // Real Multi-Device Multiplayer (v5.1) + Server Escrow (v6.0)
     val mySeatIndex: Int = 0, // -1 = all local human seats (Pass N Play), 0..5 = this phone's seat
-    val isRemoteMultiplayer: Boolean = false
+    val isRemoteMultiplayer: Boolean = false,
+    val activeEscrowId: String = ""
 )
 
 enum class InventoryCategory(val title: String) {
@@ -165,7 +167,9 @@ data class FriendEntry(
     val avatarEmoji: String,
     val level: Int,
     val online: Boolean,
-    val lastMessage: String
+    val lastMessage: String,
+    val userCode: String = "",
+    val status: String = "ACCEPTED"
 )
 
 data class ChatMsg(
@@ -173,7 +177,9 @@ data class ChatMsg(
     val sender: String,
     val isMe: Boolean,
     val text: String,
-    val timeLabel: String
+    val timeLabel: String,
+    val inviteRoomCode: String = "",
+    val inviteModeLabel: String = ""
 )
 
 data class AddaRoom(
@@ -244,7 +250,12 @@ data class PlayerProfile(
     val referralCode: String = "CROWN2026",
     val referredBy: String = "",
     val referralCount: Int = 0,
-    val referralEarningsInr: Double = 0.0
+    val referralEarningsInr: Double = 0.0,
+    // v6.0 Pro Identity & VIP Loyalty
+    val userCode: String = "",
+    val vipTier: String = "BRONZE",
+    val vipCashbackPct: Int = 0,
+    val lifetimeWagerInr: Double = 0.0
 ) {
     val totalCashInr: Double
         get() = (cashDeposit + cashWinnings + cashBonus).coerceAtLeast(0.0)

@@ -151,6 +151,7 @@ object LudoEngine {
             else -> List(config.seats.size) { it }
         }
 
+        val isSupreme = config.variant == LudoRuleVariant.SUPREME
         val startOneOut = config.keepOneTokenOut ||
             config.variant == LudoRuleVariant.QUICK ||
             config.variant == LudoRuleVariant.RUSH
@@ -158,7 +159,11 @@ object LudoEngine {
         val players = config.seats.mapIndexed { idx, seat ->
             val arm = armAssignments[idx]
             val tokens = (0..3).map { tId ->
-                val initProg = if (startOneOut && tId == 0) 0 else -1
+                val initProg = when {
+                    isSupreme -> 0 // Zupee Supreme Score: ALL 4 tokens start open on start square!
+                    startOneOut && tId == 0 -> 0
+                    else -> -1
+                }
                 TokenState(id = tId, seatIndex = idx, color = seat.color, progress = initProg)
             }
             PlayerInMatch(
@@ -180,7 +185,8 @@ object LudoEngine {
             players = players,
             currentTurnSeat = 0,
             phase = TurnPhase.WAITING_FOR_ROLL,
-            bannerText = "${players.first().name}'s Turn"
+            rushSecondsLeft = if (isSupreme) 240 else 180,
+            bannerText = if (isSupreme) "⏱️ Supreme Score! Highest score in 4 min wins!" else "${players.first().name}'s Turn"
         )
     }
 
@@ -272,13 +278,18 @@ object LudoEngine {
         val newGlobal = state.globalTrackIndex(movingPlayer.armIndex, newProgress)
         val isSafe = newGlobal != null && state.isSafeGlobalCell(newGlobal)
 
+        val isSupreme = state.config.variant == LudoRuleVariant.SUPREME
         // Check captures on outer track (unless safe cell or teammate!)
         var updatedPlayers = state.players.map { p ->
             if (p.seatIndex == moveSeat) {
                 val newTokens = p.tokens.map { t ->
                     if (t.id == tokenId) t.copy(progress = newProgress) else t
                 }
-                val bonusScore = (if (exitedYard) 10 else dice * 2) + (if (reachedHome) 50 else 0)
+                val bonusScore = if (isSupreme) {
+                    dice + (if (reachedHome) 56 else 0)
+                } else {
+                    (if (exitedYard) 10 else dice * 2) + (if (reachedHome) 50 else 0)
+                }
                 p.copy(tokens = newTokens, score = p.score + bonusScore)
             } else {
                 val isTeammate = state.config.isTeamUp && p.teamId != -1 && p.teamId == movingPlayer.teamId
@@ -288,20 +299,25 @@ object LudoEngine {
                         state.globalTrackIndex(p.armIndex, ot.progress) == newGlobal
                     }
                     if (victims.isNotEmpty()) {
-                        // Capture one opponent token (classic Ludo King rule: if opponent has single or stack, send victim back!)
-                        val victimId = victims.first().id
+                        val victim = victims.first()
                         capturedColor = p.color
-                        p.copy(tokens = p.tokens.map { ot ->
-                            if (ot.id == victimId) ot.copy(progress = -1) else ot
-                        })
+                        val resetProg = if (isSupreme) 0 else -1
+                        val lostPts = if (isSupreme) victim.progress.coerceAtLeast(0) else 0
+                        p.copy(
+                            tokens = p.tokens.map { ot ->
+                                if (ot.id == victim.id) ot.copy(progress = resetProg) else ot
+                            },
+                            score = (p.score - lostPts).coerceAtLeast(0)
+                        )
                     } else p
                 } else p
             }
         }
 
         if (capturedColor != null) {
+            val capBonus = if (isSupreme) 56 else 40
             updatedPlayers = updatedPlayers.map { p ->
-                if (p.seatIndex == turnSeat) p.copy(captures = p.captures + 1, score = p.score + 40) else p
+                if (p.seatIndex == turnSeat) p.copy(captures = p.captures + 1, score = p.score + capBonus) else p
             }
         }
 
@@ -389,8 +405,10 @@ object LudoEngine {
     }
 
     fun finishRushByTimer(state: MatchState): MatchState {
+        val isSupreme = state.config.variant == LudoRuleVariant.SUPREME
         val ranked = state.players.sortedByDescending { p ->
-            p.score + p.tokens.sumOf { if (it.progress < 0) 0 else it.progress * 2 }
+            if (isSupreme) p.score * 100 + p.captures * 10
+            else p.score + p.tokens.sumOf { if (it.progress < 0) 0 else it.progress * 2 }
         }
         val order = ranked.map { it.seatIndex }
         val updated = state.players.map { p ->
@@ -400,7 +418,7 @@ object LudoEngine {
             players = updated,
             winnersOrder = order,
             phase = TurnPhase.MATCH_OVER,
-            bannerText = "⏱️ Rush Time Up! ${ranked.first().name} Wins!"
+            bannerText = if (isSupreme) "⏱️ Supreme Score Over! ${ranked.first().name} Wins (${ranked.first().score} pts)!" else "⏱️ Rush Time Up! ${ranked.first().name} Wins!"
         )
     }
 

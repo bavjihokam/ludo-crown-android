@@ -48,6 +48,7 @@ fun SettingsModal(
     onOpenLeaderboard: () -> Unit,
     onOpenTutorial: () -> Unit,
     onOpenSpectate: () -> Unit,
+    onOpenSupport: () -> Unit,
     onOpenSuperAdmin: () -> Unit,
     onOpenRules: () -> Unit,
     onDismiss: () -> Unit
@@ -84,6 +85,7 @@ fun SettingsModal(
                 SettingsRow(t("cloud_account"), if (profile.linkedEmail.isBlank()) "Login" else "Synced ✓", onOpenAccountSync)
                 SettingsRow(t("leaderboard"), "Ranks 🏆", onOpenLeaderboard)
                 SettingsRow(t("spectate_live"), "Watch 📺", onOpenSpectate)
+                SettingsRow("Help & Support", "Ticket 🎧", onOpenSupport)
                 SettingsRow(t("game_rules"), "Rules", onOpenRules)
                 Spacer(Modifier.height(6.dp))
                 Box(
@@ -185,6 +187,12 @@ fun ProfileModal(
             }
             Spacer(Modifier.height(6.dp))
             Text("Level ${profile.level} • ${profile.country}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp)
+            Text(
+                "ID: ${profile.userCode.ifBlank { profile.name }} • 👑 VIP ${profile.vipTier} (${profile.vipCashbackPct}% Cashback)",
+                color = Color(0xFF4ADE80),
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            )
             Spacer(Modifier.height(8.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
