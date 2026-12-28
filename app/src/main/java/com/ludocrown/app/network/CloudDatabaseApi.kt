@@ -24,6 +24,25 @@ data class DbSyncStatus(
     val lastSyncLabel: String = "Connecting to MongoDB..."
 )
 
+data class PendingGrantItem(
+    val grantId: String,
+    val coinsDelta: Int,
+    val diamondsDelta: Int,
+    val note: String
+)
+
+data class RegisteredPlayerSummary(
+    val playerId: String,
+    val name: String,
+    val level: Int,
+    val coins: Int,
+    val diamonds: Int,
+    val gamesWon: Int,
+    val gamesPlayed: Int,
+    val banned: Boolean,
+    val totalCashInr: Double
+)
+
 data class ServerWalletSync(
     val coins: Int,
     val diamonds: Int,
@@ -33,7 +52,10 @@ data class ServerWalletSync(
     val cashWinnings: Double,
     val cashBonus: Double,
     val kycStatus: String,
-    val referralCode: String
+    val referralCode: String,
+    val banned: Boolean = false,
+    val muted: Boolean = false,
+    val claimedGrants: List<PendingGrantItem> = emptyList()
 )
 
 data class LiveAdminControlState(
@@ -88,7 +110,11 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun syncPlayerToMongo(profile: PlayerProfile, onAuthoritative: ((ServerWalletSync) -> Unit)? = null) {
+    fun syncPlayerToMongo(
+        profile: PlayerProfile,
+        appliedGrantIds: List<String> = emptyList(),
+        onAuthoritative: ((ServerWalletSync) -> Unit)? = null
+    ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -113,35 +139,132 @@ class CloudDatabaseApi(context: Context) {
                     put("cashBonus", profile.cashBonus)
                     put("kycStatus", profile.kycStatus)
                     put("referralCode", profile.referralCode)
+                    if (appliedGrantIds.isNotEmpty()) {
+                        val arr = org.json.JSONArray()
+                        appliedGrantIds.forEach { arr.put(it) }
+                        put("alreadyAppliedGrantIds", arr)
+                    }
                 }
                 val req = Request.Builder()
                     .url("$base/api/players/sync")
+                    .header("Cache-Control", "no-cache")
                     .post(payload.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         _status.value = _status.value.copy(connected = true, lastSyncLabel = "🍃 MongoDB Atlas Synced")
                         val body = resp.body?.string() ?: return@use
-                        val pl = JSONObject(body).optJSONObject("player") ?: return@use
-                        // Only pull server RMG fields if backend already supports v5.0 cash fields
-                        if (pl.has("cashDeposit") || pl.has("cashWinnings")) {
-                            onAuthoritative?.invoke(
-                                ServerWalletSync(
-                                    coins = pl.optInt("coins", profile.coins),
-                                    diamonds = pl.optInt("diamonds", profile.diamonds),
-                                    noAds = pl.optBoolean("noAds", profile.noAds),
-                                    kingPass = pl.optBoolean("kingPassActive", profile.kingPassActive),
-                                    cashDeposit = pl.optDouble("cashDeposit", profile.cashDeposit),
-                                    cashWinnings = pl.optDouble("cashWinnings", profile.cashWinnings),
-                                    cashBonus = pl.optDouble("cashBonus", profile.cashBonus),
-                                    kycStatus = pl.optString("kycStatus", profile.kycStatus),
-                                    referralCode = pl.optString("referralCode", profile.referralCode)
+                        val root = JSONObject(body)
+                        val pl = root.optJSONObject("player") ?: return@use
+                        val claimed = mutableListOf<PendingGrantItem>()
+                        val gArr = root.optJSONArray("claimedGrants")
+                        if (gArr != null) {
+                            for (i in 0 until gArr.length()) {
+                                val go = gArr.getJSONObject(i)
+                                claimed.add(
+                                    PendingGrantItem(
+                                        grantId = go.optString("grantId", ""),
+                                        coinsDelta = go.optInt("coinsDelta", 0),
+                                        diamondsDelta = go.optInt("diamondsDelta", 0),
+                                        note = go.optString("note", "Admin Gift")
+                                    )
                                 )
-                            )
+                            }
                         }
+                        onAuthoritative?.invoke(
+                            ServerWalletSync(
+                                coins = pl.optInt("coins", profile.coins),
+                                diamonds = pl.optInt("diamonds", profile.diamonds),
+                                noAds = pl.optBoolean("noAds", profile.noAds),
+                                kingPass = pl.optBoolean("kingPassActive", profile.kingPassActive),
+                                cashDeposit = if (pl.has("cashDeposit")) pl.optDouble("cashDeposit", profile.cashDeposit) else profile.cashDeposit,
+                                cashWinnings = if (pl.has("cashWinnings")) pl.optDouble("cashWinnings", profile.cashWinnings) else profile.cashWinnings,
+                                cashBonus = if (pl.has("cashBonus")) pl.optDouble("cashBonus", profile.cashBonus) else profile.cashBonus,
+                                kycStatus = pl.optString("kycStatus", profile.kycStatus),
+                                referralCode = pl.optString("referralCode", profile.referralCode),
+                                banned = pl.optBoolean("banned", false),
+                                muted = pl.optBoolean("muted", false),
+                                claimedGrants = claimed
+                            )
+                        )
                     }
                 }
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun fetchAllPlayersFromMongo(onLoaded: (List<RegisteredPlayerSummary>) -> Unit) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val req = Request.Builder()
+                    .url("$base/api/players?t=${System.currentTimeMillis()}")
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONObject(resp.body?.string() ?: "{}").optJSONArray("players") ?: return@use
+                        val list = mutableListOf<RegisteredPlayerSummary>()
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            list.add(
+                                RegisteredPlayerSummary(
+                                    playerId = o.optString("playerId", ""),
+                                    name = o.optString("name", "Player"),
+                                    level = o.optInt("level", 1),
+                                    coins = o.optInt("coins", 0),
+                                    diamonds = o.optInt("diamonds", 0),
+                                    gamesWon = o.optInt("gamesWon", 0),
+                                    gamesPlayed = o.optInt("gamesPlayed", 0),
+                                    banned = o.optBoolean("banned", false),
+                                    totalCashInr = o.optDouble("cashDeposit", 0.0) + o.optDouble("cashWinnings", 0.0) + o.optDouble("cashBonus", 0.0)
+                                )
+                            )
+                        }
+                        onLoaded(list)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun adminPatchPlayerInMongo(
+        targetPlayerId: String,
+        coinsDelta: Int = 0,
+        diamondsDelta: Int = 0,
+        banned: Boolean? = null,
+        reason: String = "Android Super Admin",
+        onDone: (ok: Boolean, grantId: String) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("playerId", targetPlayerId)
+                    put("coinsDelta", coinsDelta)
+                    put("diamondsDelta", diamondsDelta)
+                    if (banned != null) put("banned", banned)
+                    put("reason", reason)
+                    put("source", "ANDROID_ADMIN")
+                }
+                val req = Request.Builder()
+                    .url("$base/api/players")
+                    .patch(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string() ?: "{}"
+                    if (resp.isSuccessful) {
+                        val gid = JSONObject(txt).optJSONObject("grant")?.optString("grantId", "") ?: ""
+                        onDone(true, gid)
+                    } else {
+                        onDone(false, "")
+                    }
+                }
+            } catch (_: Exception) {
+                onDone(false, "")
             }
         }
     }
@@ -220,7 +343,11 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val req = Request.Builder().url("$base/api/admin/config").get().build()
+                val req = Request.Builder()
+                    .url("$base/api/admin/config?t=${System.currentTimeMillis()}")
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val txt = resp.body?.string() ?: return@use
@@ -233,7 +360,12 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun saveAdminConfigToMongo(cfg: AdminLiveConfig, action: String, details: String) {
+    fun saveAdminConfigToMongo(
+        cfg: AdminLiveConfig,
+        action: String,
+        details: String,
+        onConfirmedJson: ((String) -> Unit)? = null
+    ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -247,7 +379,13 @@ class CloudDatabaseApi(context: Context) {
                     .url("$base/api/admin/config")
                     .post(wrapper.toString().toRequestBody(jsonType))
                     .build()
-                client.newCall(req).execute().close()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful && onConfirmedJson != null) {
+                        val txt = resp.body?.string() ?: return@use
+                        val cfgObj = JSONObject(txt).optJSONObject("config") ?: return@use
+                        onConfirmedJson(cfgObj.toString())
+                    }
+                }
             } catch (_: Exception) {
             }
         }

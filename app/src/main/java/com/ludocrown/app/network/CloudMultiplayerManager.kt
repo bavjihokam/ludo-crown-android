@@ -65,7 +65,7 @@ class CloudMultiplayerManager {
     var onVoiceEvent: ((payload: String) -> Unit)? = null
     var onCloudProfileReceived: ((b64Profile: String) -> Unit)? = null
     var onRemoteAdminConfigReceived: ((configJson: String) -> Unit)? = null
-    var onRemoteAdminGrantReceived: ((coins: Int, diamonds: Int, note: String) -> Unit)? = null
+    var onRemoteAdminGrantReceived: ((targetPlayerId: String, coins: Int, diamonds: Int, note: String, grantId: String) -> Unit)? = null
     var onRemoteMatchDirectorCmd: ((cmd: String, args: String) -> Unit)? = null
     var onRemoteCashSyncReceived: ((playerId: String, message: String) -> Unit)? = null
 
@@ -166,12 +166,24 @@ class CloudMultiplayerManager {
             onRemoteAdminConfigReceived?.invoke(data)
             return
         } else if (cmd == "ADMIN_GRANT") {
-            val cols = data.split("|", limit = 3)
-            if (cols.size >= 3) {
+            val cols = data.split("|", limit = 5)
+            if (cols.size >= 4 && cols[1].toIntOrNull() != null) {
+                // New v5.2.2 targeted format: targetPlayerId|coins|diamonds|note|grantId
                 onRemoteAdminGrantReceived?.invoke(
+                    cols[0],
+                    cols[1].toIntOrNull() ?: 0,
+                    cols[2].toIntOrNull() ?: 0,
+                    cols[3],
+                    cols.getOrNull(4).orEmpty()
+                )
+            } else if (cols.size >= 3) {
+                // Legacy 3-part format: coins|diamonds|note
+                onRemoteAdminGrantReceived?.invoke(
+                    "ALL",
                     cols[0].toIntOrNull() ?: 0,
                     cols[1].toIntOrNull() ?: 0,
-                    cols[2]
+                    cols[2],
+                    ""
                 )
             }
             return
@@ -214,7 +226,15 @@ class CloudMultiplayerManager {
 
     fun publishAdminConfig(configJson: String) {
         ensureConnected()
-        publishToTopic("ludocrown/v4/admin/config", "ADMIN_CFG", configJson)
+        // RETAIN = true so connecting phones & Web Admin immediately receive latest maintenanceMode / flags!
+        publishToTopic("ludocrown/v4/admin/config", "ADMIN_CFG", configJson, retain = true)
+    }
+
+    fun publishRemoteGrant(targetPlayerId: String, coins: Int, diamonds: Int, note: String, grantId: String = "") {
+        ensureConnected()
+        val safeTarget = targetPlayerId.replace("|", "").ifBlank { "ALL" }
+        val safeNote = note.replace("|", " ")
+        publishToTopic("ludocrown/v4/admin/grant", "ADMIN_GRANT", "$safeTarget|$coins|$diamonds|$safeNote|$grantId")
     }
 
     fun publishCashSyncPush(playerId: String, message: String) {

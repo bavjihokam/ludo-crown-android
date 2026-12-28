@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.data.*
 import com.ludocrown.app.network.CloudNetState
+import com.ludocrown.app.network.RegisteredPlayerSummary
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
 
@@ -53,6 +54,10 @@ fun SuperAdminConsoleScreen(
     allWithdrawals: List<WithdrawReqItem>,
     allKycs: List<KycReqItem>,
     rmgKpis: RmgKpis,
+    dbPlayers: List<RegisteredPlayerSummary>,
+    onRefreshDbPlayers: () -> Unit,
+    onAdminGrantUser: (targetPlayerId: String, targetName: String, coinsDelta: Int, diamondsDelta: Int) -> Unit,
+    onAdminToggleBanUser: (targetPlayerId: String, targetName: String, banNow: Boolean) -> Unit,
     onRefreshAdminRmg: () -> Unit,
     onAdminDepositAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
     onAdminWithdrawAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
@@ -186,7 +191,7 @@ fun SuperAdminConsoleScreen(
                     GoldBackButton(onClick = onBack)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        OutlinedArcadeText("🛡️ SUPER ADMIN v5.0", fontSize = 16.sp, color = LudoPalette.GoldText)
+                        OutlinedArcadeText("🛡️ SUPER ADMIN v5.2", fontSize = 16.sp, color = LudoPalette.GoldText)
                         Text(
                             if (cloudState.connected) "🌐 Synced Live with Web Dashboard" else "⚡ Local Admin Mode",
                             color = if (cloudState.connected) Color(0xFF4ADE80) else Color(0xFFFACC15),
@@ -273,7 +278,18 @@ fun SuperAdminConsoleScreen(
                     AdminSection.STORE_PROMOS -> StoreAndPromosAdminTab(adminConfig, profile, onUpdateConfig, onTogglePlayerVipNoAds)
                     AdminSection.ADS -> AdsAdminTab(adminConfig, onUpdateConfig)
                     AdminSection.GAME_QA -> GameRulesQaAdminTab(adminConfig, onUpdateConfig)
-                    AdminSection.USERS -> UsersModerationAdminTab(adminConfig, profile, friends, cloudState, onUpdateConfig, onAdjustPlayerWallet)
+                    AdminSection.USERS -> UsersModerationAdminTab(
+                        cfg = adminConfig,
+                        profile = profile,
+                        friends = friends,
+                        cloudState = cloudState,
+                        dbPlayers = dbPlayers,
+                        onRefreshDbPlayers = onRefreshDbPlayers,
+                        onAdminGrantUser = onAdminGrantUser,
+                        onAdminToggleBanUser = onAdminToggleBanUser,
+                        onUpdateConfig = onUpdateConfig,
+                        onAdjustPlayerWallet = onAdjustPlayerWallet
+                    )
                     AdminSection.INVENTORY -> CosmeticsAdminTab(adminConfig, profile, onUpdateConfig, onUnlockAllCosmetics)
                     AdminSection.AUDIT -> SecurityAuditAdminTab(adminConfig, auditLogs, onUpdateConfig)
                 }
@@ -666,10 +682,65 @@ private fun UsersModerationAdminTab(
     profile: PlayerProfile,
     friends: List<FriendEntry>,
     cloudState: CloudNetState,
+    dbPlayers: List<RegisteredPlayerSummary>,
+    onRefreshDbPlayers: () -> Unit,
+    onAdminGrantUser: (targetPlayerId: String, targetName: String, coinsDelta: Int, diamondsDelta: Int) -> Unit,
+    onAdminToggleBanUser: (targetPlayerId: String, targetName: String, banNow: Boolean) -> Unit,
     onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
     onAdjustPlayerWallet: (Int, Int, Int) -> Unit
 ) {
     var targetUser by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { onRefreshDbPlayers() }
+
+    AdminCard("🍃 MONGODB REGISTERED PLAYERS (${dbPlayers.size})") {
+        RoyalBluePillButton("🔄 Refresh Registered Players", onRefreshDbPlayers, modifier = Modifier.fillMaxWidth())
+        if (dbPlayers.isEmpty()) {
+            Text("No players loaded yet. Tap Refresh to pull from MongoDB Atlas.", color = Color(0xFF93C5FD), fontSize = 11.sp)
+        } else {
+            dbPlayers.forEach { pl ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (pl.banned) Color(0xFF450A0A) else Color(0xFF071333))
+                        .border(1.dp, if (pl.banned) Color(0xFFEF4444) else Color(0xFF1E3A8A), RoundedCornerShape(10.dp))
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "${pl.name} (${pl.playerId})${if (pl.banned) " 🚫" else ""}",
+                            color = LudoPalette.GoldText,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "Lv.${pl.level} • W:${pl.gamesWon}/${pl.gamesPlayed} • 🪙${formatCoins(pl.coins)} • 💵₹${pl.totalCashInr.toInt()}",
+                            color = Color(0xFFBFDBFE),
+                            fontSize = 10.sp
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF15803D))
+                                .clickable { onAdminGrantUser(pl.playerId, pl.name, 5000, 0) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) { Text("+5K 🪙", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (pl.banned) Color(0xFF047857) else Color(0xFFDC2626))
+                                .clickable { onAdminToggleBanUser(pl.playerId, pl.name, !pl.banned) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) { Text(if (pl.banned) "UNBAN" else "BAN", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                    }
+                }
+            }
+        }
+    }
 
     AdminCard("👥 BAN / MUTE USER MODERATION") {
         OutlinedTextField(value = targetUser, onValueChange = { targetUser = it }, label = { Text("Username to Ban / Unban") }, singleLine = true, modifier = Modifier.fillMaxWidth())

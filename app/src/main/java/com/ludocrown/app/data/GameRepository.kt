@@ -242,15 +242,49 @@ class GameRepository(context: Context) {
         cashWinnings: Double,
         cashBonus: Double,
         kycStatus: String,
-        referralCode: String
+        referralCode: String,
+        noAds: Boolean = false,
+        kingPass: Boolean = false
     ) = updateProfile { cur ->
         cur.copy(
             cashDeposit = cashDeposit.coerceAtLeast(0.0),
             cashWinnings = cashWinnings.coerceAtLeast(0.0),
             cashBonus = cashBonus.coerceAtLeast(0.0),
             kycStatus = kycStatus.ifBlank { cur.kycStatus },
-            referralCode = referralCode.ifBlank { cur.referralCode }
+            referralCode = referralCode.ifBlank { cur.referralCode },
+            noAds = cur.noAds || noAds,
+            kingPassActive = cur.kingPassActive || kingPass
         )
+    }
+
+    // --- Durable Grant Deduplication (Zero Double Credit, Zero Overwrite!) ---
+    private val grantLock = Any()
+
+    fun getAppliedGrantIds(): List<String> = synchronized(grantLock) {
+        val raw = prefs.getString("applied_grant_ids", "") ?: ""
+        if (raw.isBlank()) emptyList() else raw.split(",").filter { it.isNotBlank() }
+    }
+
+    fun hasAppliedGrant(grantId: String): Boolean = synchronized(grantLock) {
+        if (grantId.isBlank()) return false
+        grantId in getAppliedGrantIds()
+    }
+
+    fun applyDeduplicatedGrant(grantId: String, coinsDelta: Int, diamondsDelta: Int): Boolean = synchronized(grantLock) {
+        if (coinsDelta == 0 && diamondsDelta == 0) return false
+        if (grantId.isNotBlank()) {
+            val curIds = getAppliedGrantIds()
+            if (grantId in curIds) return false
+            val nextIds = (curIds + grantId).takeLast(120)
+            prefs.edit().putString("applied_grant_ids", nextIds.joinToString(",")).apply()
+        }
+        updateProfile { cur ->
+            cur.copy(
+                coins = (cur.coins + coinsDelta).coerceAtLeast(0),
+                diamonds = (cur.diamonds + diamondsDelta).coerceAtLeast(0)
+            )
+        }
+        return true
     }
 
     fun buyOrEquipItem(category: InventoryCategory, itemId: String, priceCoins: Int): Boolean {

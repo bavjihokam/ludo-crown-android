@@ -51,6 +51,48 @@ class MainActivity : ComponentActivity() {
     private lateinit var cloudVoice: CloudVoiceManager
     private lateinit var dbApi: CloudDatabaseApi
     private lateinit var notifHelper: NotificationHelper
+    private val serverBannedFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    private fun applyAuthoritativeSync(sync: com.ludocrown.app.network.ServerWalletSync) {
+        serverBannedFlow.value = sync.banned
+        repository.applyServerWallet(
+            cashDeposit = sync.cashDeposit,
+            cashWinnings = sync.cashWinnings,
+            cashBonus = sync.cashBonus,
+            kycStatus = sync.kycStatus,
+            referralCode = sync.referralCode,
+            noAds = sync.noAds,
+            kingPass = sync.kingPass
+        )
+        var addedCoins = 0
+        var addedDiamonds = 0
+        val notes = mutableListOf<String>()
+        sync.claimedGrants.forEach { g ->
+            if (repository.applyDeduplicatedGrant(g.grantId, g.coinsDelta, g.diamondsDelta)) {
+                addedCoins += g.coinsDelta
+                addedDiamonds += g.diamondsDelta
+                if (g.note.isNotBlank()) notes.add(g.note)
+            }
+        }
+        if (addedCoins != 0 || addedDiamonds != 0) {
+            adminRepo.logAudit("WEB_ADMIN", "DURABLE_GRANT_CLAIMED", "+$addedCoins coins, +$addedDiamonds diamonds")
+            val msg = buildString {
+                if (addedCoins != 0) append("${if (addedCoins > 0) "+" else ""}$addedCoins Coins ")
+                if (addedDiamonds != 0) append("${if (addedDiamonds > 0) "+" else ""}$addedDiamonds Diamonds ")
+                if (notes.isNotEmpty()) append("(${notes.last()})")
+            }.trim()
+            notifHelper.sendNotification("🎁 Admin Gift Received!", msg.ifBlank { "Wallet updated by Admin!" })
+        }
+    }
+
+    private fun refreshFromCloudNow(forceConfigFromMongo: Boolean = false) {
+        dbApi.fetchAdminConfigFromMongo { json ->
+            adminRepo.applyRemoteCloudConfig(json, forceFromMongo = forceConfigFromMongo)
+        }
+        dbApi.syncPlayerToMongo(repository.profile.value, repository.getAppliedGrantIds()) { sync ->
+            applyAuthoritativeSync(sync)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,14 +111,14 @@ class MainActivity : ComponentActivity() {
         notifHelper = NotificationHelper(applicationContext)
 
         dbApi.checkHealth()
-        dbApi.fetchAdminConfigFromMongo { json -> adminRepo.applyRemoteCloudConfig(json) }
-        dbApi.syncPlayerToMongo(repository.profile.value) { sync ->
-            repository.applyServerWallet(sync.cashDeposit, sync.cashWinnings, sync.cashBonus, sync.kycStatus, sync.referralCode)
-        }
+        refreshFromCloudNow(forceConfigFromMongo = true)
 
-        adminRepo.onPublishConfigToCloud = { json ->
+        adminRepo.onPublishConfigToCloud = { cfg, json, action, details ->
             cloudManager.publishAdminConfig(json)
-            dbApi.saveAdminConfigToMongo(adminRepo.config.value, "ANDROID_SYNC", "Synced config from Android")
+            dbApi.saveAdminConfigToMongo(cfg, action, details) { confirmedJson ->
+                adminRepo.applyRemoteCloudConfig(confirmedJson, forceFromMongo = false)
+                cloudManager.publishAdminConfig(confirmedJson)
+            }
         }
         LiveMatchBridge.onSnapshotUpdated = { snap ->
             val snapJson = com.google.gson.Gson().toJson(snap)
@@ -138,16 +180,17 @@ class MainActivity : ComponentActivity() {
         }
         cloudManager.onVoiceEvent = { payload -> cloudVoice.handleIncomingVoicePayload(payload) }
         cloudManager.onCloudProfileReceived = { b64 -> repository.importSyncCode(b64) }
-        cloudManager.onRemoteAdminConfigReceived = { json -> adminRepo.applyRemoteCloudConfig(json) }
-        cloudManager.onRemoteAdminGrantReceived = { coins, diamonds, note ->
-            repository.updateProfile { cur ->
-                cur.copy(
-                    coins = (cur.coins + coins).coerceAtLeast(0),
-                    diamonds = (cur.diamonds + diamonds).coerceAtLeast(0)
-                )
+        cloudManager.onRemoteAdminConfigReceived = { json -> adminRepo.applyRemoteCloudConfig(json, forceFromMongo = false) }
+        cloudManager.onRemoteAdminGrantReceived = { targetPid, coins, diamonds, note, grantId ->
+            val curProf = repository.profile.value
+            val myId = curProf.linkedEmail.ifBlank { curProf.name }
+            val isForMe = targetPid.equals("ALL", ignoreCase = true) ||
+                targetPid.equals(myId, ignoreCase = true) ||
+                targetPid.equals(curProf.name, ignoreCase = true)
+            if (isForMe && repository.applyDeduplicatedGrant(grantId, coins, diamonds)) {
+                adminRepo.logAudit("WEB_ADMIN", "REMOTE_GRANT", "Target=$targetPid: +$coins coins, +$diamonds diamonds ($note)")
+                notifHelper.sendNotification("🎁 Admin Gift Received!", note.ifBlank { "+$coins Coins & +$diamonds Diamonds credited!" })
             }
-            adminRepo.logAudit("WEB_ADMIN", "REMOTE_GRANT", "+$coins coins, +$diamonds diamonds ($note)")
-            notifHelper.sendNotification("🎁 Admin Gift Received!", note.ifBlank { "+$coins Coins & +$diamonds Diamonds credited!" })
         }
         cloudManager.onRemoteCashSyncReceived = { pid, message ->
             val myId = repository.profile.value.linkedEmail.ifBlank { repository.profile.value.name }
@@ -167,7 +210,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             LudoCrownTheme {
-                LudoCrownApp(repository, adminRepo, rmgRepo, soundEngine, lanManager, cloudManager, cloudVoice, dbApi, notifHelper)
+                LudoCrownApp(
+                    repository, adminRepo, rmgRepo, soundEngine, lanManager, cloudManager, cloudVoice, dbApi, notifHelper,
+                    serverBannedFlow = serverBannedFlow,
+                    onApplyServerSync = { applyAuthoritativeSync(it) }
+                )
             }
         }
     }
@@ -176,6 +223,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         cloudManager.ensureConnected()
         LiveMatchBridge.republishCurrentState()
+        refreshFromCloudNow(forceConfigFromMongo = true)
     }
 
     override fun onDestroy() {
@@ -197,10 +245,13 @@ private fun LudoCrownApp(
     cloudManager: CloudMultiplayerManager,
     cloudVoice: CloudVoiceManager,
     dbApi: CloudDatabaseApi,
-    notifHelper: NotificationHelper
+    notifHelper: NotificationHelper,
+    serverBannedFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
+    onApplyServerSync: (com.ludocrown.app.network.ServerWalletSync) -> Unit
 ) {
     val profile by repo.profile.collectAsState()
     val adminConfig by adminRepo.config.collectAsState()
+    val serverBanned by serverBannedFlow.collectAsState()
     val auditLogs by adminRepo.auditLogs.collectAsState()
     val dbStatus by dbApi.status.collectAsState()
     val passbook by rmgRepo.passbook.collectAsState()
@@ -211,6 +262,7 @@ private fun LudoCrownApp(
     val allAdminKycs by rmgRepo.allKycs.collectAsState()
     val rmgKpis by rmgRepo.kpis.collectAsState()
     var mongoLeaderboard by remember { mutableStateOf<List<com.ludocrown.app.network.LiveLeaderboardEntry>>(emptyList()) }
+    var dbPlayers by remember { mutableStateOf<List<com.ludocrown.app.network.RegisteredPlayerSummary>>(emptyList()) }
     var liveCounts by remember { mutableStateOf(LiveLobbyCounts()) }
     val history by repo.history.collectAsState()
     val friends by repo.friends.collectAsState()
@@ -346,10 +398,32 @@ private fun LudoCrownApp(
         sound.updateMusic(profile.bgMusic)
     }
 
-    // Sync Player Profile to real MongoDB Atlas whenever wallet/level/wins change!
+    // Sync Player Profile to real MongoDB Atlas whenever wallet/level/wins change (preserving durable grants!)
     LaunchedEffect(profile.coins, profile.diamonds, profile.gamesWon, profile.level, profile.name) {
-        dbApi.syncPlayerToMongo(profile)
+        dbApi.syncPlayerToMongo(profile, repo.getAppliedGrantIds()) { sync ->
+            onApplyServerSync(sync)
+        }
         dbApi.fetchLeaderboardFromMongo { list -> mongoLeaderboard = list }
+    }
+
+    // Periodically pull live Admin Config (Maintenance Mode / Flags) + Pending Player Grants from MongoDB Atlas!
+    LaunchedEffect(playerId, adminConfig.maintenanceMode) {
+        while (true) {
+            delay(if (adminConfig.maintenanceMode) 4_000L else 7_000L)
+            dbApi.fetchAdminConfigFromMongo { json ->
+                adminRepo.applyRemoteCloudConfig(json, forceFromMongo = false)
+            }
+            dbApi.syncPlayerToMongo(repo.profile.value, repo.getAppliedGrantIds()) { sync ->
+                onApplyServerSync(sync)
+                if (sync.claimedGrants.isNotEmpty()) {
+                    val totC = sync.claimedGrants.sumOf { it.coinsDelta }
+                    val totD = sync.claimedGrants.sumOf { it.diamondsDelta }
+                    if (totC != 0 || totD != 0) {
+                        toastMsg = "🎁 Admin Credit: +$totC 🪙${if (totD != 0) " +$totD 💎" else ""}!"
+                    }
+                }
+            }
+        }
     }
 
     // Periodically pull REAL active room & live player counts (ZERO fake numbers!)
@@ -369,7 +443,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "5.2.1"
+                version = "5.2.2"
             )
         }
     }
@@ -557,6 +631,41 @@ private fun LudoCrownApp(
                     allWithdrawals = allAdminWithdrawals,
                     allKycs = allAdminKycs,
                     rmgKpis = rmgKpis,
+                    dbPlayers = dbPlayers,
+                    onRefreshDbPlayers = {
+                        dbApi.fetchAllPlayersFromMongo { list -> dbPlayers = list }
+                    },
+                    onAdminGrantUser = { targetPid, targetName, coinsD, diamondsD ->
+                        dbApi.adminPatchPlayerInMongo(
+                            targetPlayerId = targetPid,
+                            coinsDelta = coinsD,
+                            diamondsDelta = diamondsD,
+                            reason = "In-App Super Admin Gift"
+                        ) { ok, grantId ->
+                            if (ok) {
+                                cloudManager.publishRemoteGrant(targetPid, coinsD, diamondsD, "Admin Gift +$coinsD Coins!", grantId)
+                                if (targetPid.equals(playerId, true) || targetPid.equals(profile.name, true)) {
+                                    repo.applyDeduplicatedGrant(grantId, coinsD, diamondsD)
+                                }
+                                dbApi.fetchAllPlayersFromMongo { list -> dbPlayers = list }
+                                toastMsg = "🪙 Credited +$coinsD Coins to $targetName!"
+                            } else {
+                                toastMsg = "⚠️ Failed to update $targetName in MongoDB"
+                            }
+                        }
+                    },
+                    onAdminToggleBanUser = { targetPid, targetName, banNow ->
+                        dbApi.adminPatchPlayerInMongo(
+                            targetPlayerId = targetPid,
+                            banned = banNow,
+                            reason = if (banNow) "Banned by Android Admin" else "Unbanned by Android Admin"
+                        ) { ok, _ ->
+                            if (ok) {
+                                dbApi.fetchAllPlayersFromMongo { list -> dbPlayers = list }
+                                toastMsg = if (banNow) "🚫 Banned $targetName" else "✅ Unbanned $targetName"
+                            }
+                        }
+                    },
                     onRefreshAdminRmg = { refreshAdminRmgQueues() },
                     onAdminDepositAction = { reqId, targetPid, amt, action ->
                         dbApi.processDepositAdmin(reqId, action) { ok ->
@@ -1071,7 +1180,10 @@ private fun LudoCrownApp(
                     )
                 }
 
-                // Emergency Maintenance Lock Overlay (ALWAYS leaves Super Admin Unlock reachable!)
+                // Emergency Maintenance Lock Overlay (ALWAYS leaves Refresh + Super Admin Unlock reachable!)
+                val isUserBanned = serverBanned ||
+                    profile.name in adminConfig.bannedUsernames ||
+                    playerId in adminConfig.bannedUsernames
                 if (adminConfig.maintenanceMode) {
                     Box(
                         modifier = Modifier
@@ -1090,10 +1202,51 @@ private fun LudoCrownApp(
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(14.dp))
+                            RoyalGreenPillButton("🔄 CHECK STATUS NOW", {
+                                dbApi.fetchAdminConfigFromMongo { json ->
+                                    adminRepo.applyRemoteCloudConfig(json, forceFromMongo = true)
+                                    toastMsg = if (adminRepo.config.value.maintenanceMode) {
+                                        "🚧 Maintenance is still ON"
+                                    } else {
+                                        "✅ Maintenance ended! Welcome back!"
+                                    }
+                                }
+                            }, modifier = Modifier.fillMaxWidth(0.85f))
+                            Spacer(Modifier.height(8.dp))
                             RoyalBluePillButton("🛡️ SUPER ADMIN LOGIN", {
                                 destination = AppDestination.SUPER_ADMIN
-                            }, modifier = Modifier.fillMaxWidth(0.8f))
+                            }, modifier = Modifier.fillMaxWidth(0.85f))
+                        }
+                    }
+                } else if (isUserBanned) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF1A0408).copy(alpha = 0.95f))
+                            .clickable(enabled = false) {},
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RoyalModalPanel(title = "🚫 ACCOUNT SUSPENDED", ribbonRed = true, modifier = Modifier.padding(22.dp)) {
+                            Text("⛔", fontSize = 46.sp)
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "Account '${profile.name}' has been suspended by Super Admin.",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            RoyalGreenPillButton("🔄 CHECK STATUS NOW", {
+                                dbApi.fetchAdminConfigFromMongo { json -> adminRepo.applyRemoteCloudConfig(json, forceFromMongo = true) }
+                                dbApi.syncPlayerToMongo(repo.profile.value, repo.getAppliedGrantIds()) { onApplyServerSync(it) }
+                                toastMsg = "🔄 Checked account status from MongoDB"
+                            }, modifier = Modifier.fillMaxWidth(0.85f))
+                            Spacer(Modifier.height(8.dp))
+                            RoyalBluePillButton("🛡️ SUPER ADMIN LOGIN", {
+                                destination = AppDestination.SUPER_ADMIN
+                            }, modifier = Modifier.fillMaxWidth(0.85f))
                         }
                     }
                 }

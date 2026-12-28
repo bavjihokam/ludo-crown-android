@@ -31,6 +31,8 @@ data class AdminAuditEntry(
  * the In-App Android Super Admin Console AND the Next.js Web Admin Dashboard!
  */
 data class AdminLiveConfig(
+    // Monotonic revision counter (prevents stale MQTT/cache overwrites across devices!)
+    val configRev: Long = 0L,
     // Security
     val adminPin: String = "2580",
     // Live Ops & Maintenance
@@ -110,7 +112,9 @@ class AdminRepository(context: Context) {
     private val _auditLogs = MutableStateFlow(loadAuditLogs())
     val auditLogs: StateFlow<List<AdminAuditEntry>> = _auditLogs.asStateFlow()
 
-    var onPublishConfigToCloud: ((String) -> Unit)? = null
+    @Volatile private var lastLocalWriteMs: Long = 0L
+
+    var onPublishConfigToCloud: ((cfg: AdminLiveConfig, json: String, action: String, details: String) -> Unit)? = null
 
     private fun loadConfig(): AdminLiveConfig {
         val raw = prefs.getString("admin_cfg_json", null) ?: return AdminLiveConfig()
@@ -148,29 +152,44 @@ class AdminRepository(context: Context) {
         broadcastToCloud: Boolean = true,
         transform: (AdminLiveConfig) -> AdminLiveConfig
     ) {
+        var updated: AdminLiveConfig = _config.value
         _config.update { cur ->
-            val next = transform(cur)
-            saveConfig(next)
-            if (broadcastToCloud) {
-                onPublishConfigToCloud?.invoke(gson.toJson(next))
-            }
+            val next = transform(cur).copy(configRev = cur.configRev + 1L)
+            updated = next
             next
+        }
+        lastLocalWriteMs = System.currentTimeMillis()
+        saveConfig(updated)
+        if (broadcastToCloud) {
+            onPublishConfigToCloud?.invoke(updated, gson.toJson(updated), action, details)
         }
         logAudit(source, action, details)
     }
 
-    fun applyRemoteCloudConfig(json: String) {
+    fun applyRemoteCloudConfig(json: String, forceFromMongo: Boolean = false) {
         try {
             val remote = gson.fromJson(json, AdminLiveConfig::class.java) ?: return
+            val current = _config.value
+            // Reject older retained MQTT / in-flight poll snapshots if we already have a newer configRev!
+            if (!forceFromMongo) {
+                if (remote.configRev > 0L && current.configRev > 0L && remote.configRev < current.configRev) return
+                val recentlyWrote = (System.currentTimeMillis() - lastLocalWriteMs) < 3000L
+                if (recentlyWrote && remote.configRev <= current.configRev) return
+            }
             // Preserve local redeemed flags on promo codes
-            val localRedeemed = _config.value.promoCodes.filter { it.redeemedByMe }.map { it.code }.toSet()
-            val mergedPromos = remote.promoCodes.map { p ->
+            val localRedeemed = current.promoCodes.filter { it.redeemedByMe }.map { it.code }.toSet()
+            val mergedPromos = (remote.promoCodes ?: current.promoCodes).map { p ->
                 if (p.code in localRedeemed) p.copy(redeemedByMe = true) else p
             }
-            val merged = remote.copy(promoCodes = mergedPromos)
+            val merged = remote.copy(
+                promoCodes = mergedPromos,
+                bannedUsernames = remote.bannedUsernames ?: emptySet(),
+                mutedUsernames = remote.mutedUsernames ?: emptySet()
+            )
+            if (merged == current) return
             _config.value = merged
             saveConfig(merged)
-            logAudit("WEB_ADMIN", "CLOUD_CONFIG_SYNC", "Applied live config push from Web Admin")
+            logAudit("WEB_ADMIN", "CLOUD_CONFIG_SYNC", "Applied config rev=${merged.configRev} (maint=${merged.maintenanceMode})")
         } catch (_: Exception) {
         }
     }
