@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,12 +54,16 @@ fun EnterpriseHubScreen(
     onCreditWinningsCash: (Double) -> Unit,
     onCreditCoins: (Int) -> Unit,
     onCreditDiamonds: (Int) -> Unit,
+    onRecordGrantId: (String) -> Unit = {},
     onUpdateDailyDepositLimit: (Int) -> Unit,
     onShowToast: (String) -> Unit,
     onBack: () -> Unit
 ) {
     val playerId = profile.linkedEmail.ifBlank { profile.name }
     var tab by remember { mutableStateOf(EnterpriseHubTab.SCRATCH_LIFAFA) }
+    var welcomeScratchBusy by remember { mutableStateOf(false) }
+    var lifafaBusy by remember { mutableStateOf(false) }
+    var affiliateClaimBusy by remember { mutableStateOf(false) }
 
     var scratchCards by remember { mutableStateOf<List<ScratchCardItem>>(emptyList()) }
     var lifafas by remember { mutableStateOf<List<LifafaItem>>(emptyList()) }
@@ -139,11 +144,19 @@ fun EnterpriseHubScreen(
                         ProCard("🎟️ MY SCRATCH CARDS (${scratchCards.count { !it.scratched }} UNSCRATCHED)") {
                             if (scratchCards.isEmpty()) {
                                 Text("Win Cash/Online matches or get VIP drops from Admin to earn Finger-Scratch Cards!", color = Color(0xFFBFDBFE), fontSize = 11.sp)
-                                RoyalGreenPillButton("🎁 CLAIM FREE WELCOME SCRATCH CARD", {
-                                    dbApi.issueScratchCardMongo(playerId, profile.name, "Daily Royal Bonus Card")
-                                    onShowToast("🎟️ Scratch Card Issued! Refreshing...")
-                                    refreshAll()
-                                }, modifier = Modifier.fillMaxWidth())
+                                RoyalGreenPillButton(
+                                    text = if (welcomeScratchBusy) "⏳ ISSUING CARD..." else "🎁 CLAIM FREE WELCOME SCRATCH CARD",
+                                    enabled = !welcomeScratchBusy,
+                                    onClick = {
+                                        welcomeScratchBusy = true
+                                        dbApi.issueScratchCardMongo(playerId, profile.name, "Daily Royal Bonus Card") { ok, msg ->
+                                            welcomeScratchBusy = false
+                                            onShowToast(msg.ifBlank { if (ok) "🎟️ Scratch Card Issued!" else "⚠️ Daily card limit reached" })
+                                            if (ok) refreshAll()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             } else {
                                 scratchCards.take(8).forEach { card ->
                                     Row(
@@ -189,19 +202,26 @@ fun EnterpriseHubScreen(
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
-                                RoyalGreenPillButton("CLAIM", {
-                                    if (lifafaCodeInput.isNotBlank()) {
-                                        dbApi.claimLifafaMongo(lifafaCodeInput.trim(), playerId, profile.name) { ok, msg, rType, amt ->
-                                            onShowToast(msg)
-                                            if (ok) {
-                                                if (rType == "CASH_BONUS") onCreditBonusCash(amt.toDouble())
-                                                else onCreditCoins(amt)
-                                                lifafaCodeInput = ""
-                                                refreshAll()
+                                RoyalGreenPillButton(
+                                    text = if (lifafaBusy) "..." else "CLAIM",
+                                    enabled = !lifafaBusy,
+                                    onClick = {
+                                        if (lifafaCodeInput.isNotBlank()) {
+                                            lifafaBusy = true
+                                            dbApi.claimLifafaMongo(lifafaCodeInput.trim(), playerId, profile.name) { ok, msg, rType, amt, grantId ->
+                                                lifafaBusy = false
+                                                onShowToast(msg)
+                                                if (ok) {
+                                                    if (grantId.isNotBlank()) onRecordGrantId(grantId)
+                                                    if (rType == "CASH_BONUS") onCreditBonusCash(amt.toDouble())
+                                                    else onCreditCoins(amt)
+                                                    lifafaCodeInput = ""
+                                                    refreshAll()
+                                                }
                                             }
                                         }
                                     }
-                                })
+                                )
                             }
                             if (lifafas.isNotEmpty()) {
                                 Text("🔥 ACTIVE LIVE LIFAFAS (TAP TO CLAIM FAST!):", color = Color(0xFFF9A8D4), fontWeight = FontWeight.Black, fontSize = 11.sp)
@@ -216,15 +236,22 @@ fun EnterpriseHubScreen(
                                             Text("${lf.note} (${lf.claimedCount}/${lf.maxClaims} claimed)", color = Color.White, fontSize = 10.sp)
                                         }
                                         if (!lf.claimedByMe) {
-                                            RoyalGreenPillButton("GRAB!", {
-                                                dbApi.claimLifafaMongo(lf.code, playerId, profile.name) { ok, msg, rType, amt ->
-                                                    onShowToast(msg)
-                                                    if (ok) {
-                                                        if (rType == "CASH_BONUS") onCreditBonusCash(amt.toDouble()) else onCreditCoins(amt)
-                                                        refreshAll()
+                                            RoyalGreenPillButton(
+                                                text = if (lifafaBusy) "..." else "GRAB!",
+                                                enabled = !lifafaBusy,
+                                                onClick = {
+                                                    lifafaBusy = true
+                                                    dbApi.claimLifafaMongo(lf.code, playerId, profile.name) { ok, msg, rType, amt, grantId ->
+                                                        lifafaBusy = false
+                                                        onShowToast(msg)
+                                                        if (ok) {
+                                                            if (grantId.isNotBlank()) onRecordGrantId(grantId)
+                                                            if (rType == "CASH_BONUS") onCreditBonusCash(amt.toDouble()) else onCreditCoins(amt)
+                                                            refreshAll()
+                                                        }
                                                     }
                                                 }
-                                            })
+                                            )
                                         } else {
                                             Text("✅ CLAIMED", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 10.sp)
                                         }
@@ -237,14 +264,29 @@ fun EnterpriseHubScreen(
                                 OutlinedTextField(value = newLifafaAmt, onValueChange = { newLifafaAmt = it.filter(Char::isDigit) }, label = { Text("Coins") }, singleLine = true, modifier = Modifier.weight(1f))
                                 OutlinedTextField(value = newLifafaClaims, onValueChange = { newLifafaClaims = it.filter(Char::isDigit) }, label = { Text("Users") }, singleLine = true, modifier = Modifier.weight(1f))
                             }
-                            RoyalBluePillButton("🧧 DROP COIN LIFAFA", {
-                                val tot = (newLifafaAmt.toIntOrNull() ?: 500).coerceAtLeast(50)
-                                val mx = (newLifafaClaims.toIntOrNull() ?: 5).coerceIn(1, 50)
-                                dbApi.createLifafaMongo(playerId, profile.name, "COINS", tot, mx, "🧧 Gift from ${profile.name}!") { ok, msg ->
-                                    onShowToast(msg)
-                                    if (ok) { onCreditCoins(-tot); refreshAll() }
-                                }
-                            }, modifier = Modifier.fillMaxWidth())
+                            RoyalBluePillButton(
+                                text = if (lifafaBusy) "⏳ CREATING..." else "🧧 DROP COIN LIFAFA",
+                                enabled = !lifafaBusy,
+                                onClick = {
+                                    val tot = (newLifafaAmt.toIntOrNull() ?: 500).coerceAtLeast(50)
+                                    val mx = (newLifafaClaims.toIntOrNull() ?: 5).coerceIn(1, 50)
+                                    if (tot < mx) {
+                                        onShowToast("Total Coins must be at least $mx (1 coin/user)")
+                                        return@RoyalBluePillButton
+                                    }
+                                    if (profile.coins < tot) {
+                                        onShowToast("Need ${formatCoins(tot)} 🪙 to drop this Lifafa!")
+                                        return@RoyalBluePillButton
+                                    }
+                                    lifafaBusy = true
+                                    dbApi.createLifafaMongo(playerId, profile.name, "COINS", tot, mx, "🧧 Gift from ${profile.name}!") { ok, msg ->
+                                        lifafaBusy = false
+                                        onShowToast(msg)
+                                        if (ok) { onCreditCoins(-tot); refreshAll() }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
 
@@ -342,15 +384,22 @@ fun EnterpriseHubScreen(
                             }
                             Text("Claimable Commission: ${RmgWalletMath.formatInr(affiliate.claimableInr)}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 15.sp)
                             Text("Your Agent Code: ${affiliate.referralCode.ifBlank { profile.referralCode }}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            RoyalGreenPillButton("💸 TRANSFER TO WITHDRAWABLE WINNINGS", {
-                                dbApi.claimAffiliateCommissionMongo(playerId) { ok, msg, amt ->
-                                    onShowToast(msg)
-                                    if (ok && amt > 0) {
-                                        onCreditWinningsCash(amt)
-                                        refreshAll()
+                            RoyalGreenPillButton(
+                                text = if (affiliateClaimBusy) "⏳ TRANSFERRING..." else "💸 TRANSFER TO WITHDRAWABLE WINNINGS",
+                                enabled = !affiliateClaimBusy && affiliate.claimableInr >= 1.0,
+                                onClick = {
+                                    affiliateClaimBusy = true
+                                    dbApi.claimAffiliateCommissionMongo(playerId) { ok, msg, amt ->
+                                        affiliateClaimBusy = false
+                                        onShowToast(msg)
+                                        if (ok && amt > 0) {
+                                            onCreditWinningsCash(amt)
+                                            refreshAll()
+                                        }
                                     }
-                                }
-                            }, modifier = Modifier.fillMaxWidth())
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                             if (affiliate.recentLogs.isNotEmpty()) {
                                 Text("Recent Commission Credits:", color = Color(0xFF93C5FD), fontWeight = FontWeight.Black, fontSize = 11.sp)
                                 affiliate.recentLogs.take(6).forEach { log ->
@@ -403,14 +452,27 @@ fun EnterpriseHubScreen(
         if (cardToScratch != null) {
             var scratchPoints by remember(cardToScratch.cardId) { mutableStateOf<List<Offset>>(emptyList()) }
             var revealed by remember(cardToScratch.cardId) { mutableStateOf(false) }
+            var claiming by remember(cardToScratch.cardId) { mutableStateOf(false) }
 
             Box(
-                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
                 contentAlignment = Alignment.Center
             ) {
-                RoyalModalPanel(title = "🎟️ FINGER-SCRATCH CARD", ribbonRed = false, onClose = { activeScratchCard = null }, modifier = Modifier.padding(20.dp)) {
+                RoyalModalPanel(
+                    title = "🎟️ FINGER-SCRATCH CARD",
+                    ribbonRed = false,
+                    onClose = if (!claiming) ({ activeScratchCard = null }) else null,
+                    modifier = Modifier.padding(20.dp)
+                ) {
                     Text(
-                        if (revealed) "🎉 PRIZE UNLOCKED!" else "Rub your finger over the gold foil to reveal!",
+                        when {
+                            revealed -> "🎉 PRIZE UNLOCKED!"
+                            claiming -> "⏳ Verifying prize with server..."
+                            else -> "Rub your finger over the gold foil to reveal!"
+                        },
                         color = LudoPalette.GoldText,
                         fontWeight = FontWeight.Black,
                         fontSize = 13.sp,
@@ -432,18 +494,26 @@ fun EnterpriseHubScreen(
                             .pointerInput(cardToScratch.cardId) {
                                 detectDragGestures { change, _ ->
                                     change.consume()
-                                    scratchPoints = scratchPoints + change.position
-                                    if (!revealed && scratchPoints.size >= 18) {
-                                        revealed = true
-                                        dbApi.claimScratchCardMongo(cardToScratch.cardId, playerId) { ok, rType, amt ->
-                                            if (ok) {
-                                                when (rType) {
-                                                    "CASH_BONUS" -> onCreditBonusCash(amt.toDouble())
-                                                    "DIAMONDS" -> onCreditDiamonds(amt)
-                                                    else -> onCreditCoins(amt)
+                                    if (!revealed && !claiming) {
+                                        scratchPoints = scratchPoints + change.position
+                                        if (scratchPoints.size >= 18) {
+                                            claiming = true
+                                            dbApi.claimScratchCardMongo(cardToScratch.cardId, playerId) { ok, rType, amt, grantId ->
+                                                claiming = false
+                                                if (ok) {
+                                                    revealed = true
+                                                    if (grantId.isNotBlank()) onRecordGrantId(grantId)
+                                                    when (rType) {
+                                                        "CASH_BONUS" -> onCreditBonusCash(amt.toDouble())
+                                                        "DIAMONDS" -> onCreditDiamonds(amt)
+                                                        else -> onCreditCoins(amt)
+                                                    }
+                                                    onShowToast("🎉 Scratch Reward Credited: $rewardLabel")
+                                                    refreshAll()
+                                                } else {
+                                                    scratchPoints = emptyList()
+                                                    onShowToast("⚠️ Claim failed — check internet & scratch again!")
                                                 }
-                                                onShowToast("🎉 Scratch Reward Credited: $rewardLabel")
-                                                refreshAll()
                                             }
                                         }
                                     }
@@ -457,7 +527,7 @@ fun EnterpriseHubScreen(
                             Text(rewardLabel, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 20.sp)
                             Text(cardToScratch.reason, color = Color(0xFFA7F3D0), fontSize = 11.sp)
                         }
-                        // Scratchable Gold Foil Overlay until revealed!
+                        // Scratchable Gold Foil Overlay until server confirms claim!
                         if (!revealed) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 drawRect(Brush.linearGradient(listOf(Color(0xFFD97706), Color(0xFFFACC15), Color(0xFFB45309))))
@@ -471,7 +541,12 @@ fun EnterpriseHubScreen(
                                     )
                                 }
                             }
-                            Text("✨ RUB HERE TO SCRATCH ✨", color = Color(0xFF111827), fontWeight = FontWeight.Black, fontSize = 16.sp)
+                            Text(
+                                if (claiming) "⏳ UNLOCKING PRIZE..." else "✨ RUB HERE TO SCRATCH ✨",
+                                color = Color(0xFF111827),
+                                fontWeight = FontWeight.Black,
+                                fontSize = 16.sp
+                            )
                         }
                     }
                     Spacer(Modifier.height(12.dp))

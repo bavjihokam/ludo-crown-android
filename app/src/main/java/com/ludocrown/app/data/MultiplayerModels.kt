@@ -1,8 +1,5 @@
 package com.ludocrown.app.data
 
-/**
- * 100% Real Multi-Device Multiplayer Models (Zero fake player counts, zero fake bot auto-fill!)
- */
 data class LiveLobbyCounts(
     val onlineTotal: Int = 0,
     val teamUpTotal: Int = 0,
@@ -23,7 +20,7 @@ data class ActiveRoomPlayer(
 
 data class ActiveRoomInfo(
     val roomCode: String,
-    val mode: String, // ONLINE | TEAM_UP | FRIENDS | CASH | PRIVATE_CASH
+    val mode: String, // ONLINE | TEAM_UP | FRIENDS | CASH | PRIVATE_CASH | TOURNAMENT
     val variant: String = "CLASSIC",
     val boardShape: String = "FOUR_PLAYER",
     val maxPlayers: Int = 2,
@@ -37,17 +34,19 @@ data class ActiveRoomInfo(
     val twoWinnersSplit: Boolean = false,
     val voiceChatEnabled: Boolean = false,
     val hostPlayerId: String = "",
-    val status: String = "WAITING", // WAITING | PLAYING
+    val status: String = "WAITING", // WAITING | PLAYING | FINISHED
     val players: List<ActiveRoomPlayer> = emptyList(),
     val liveSnapshot: LiveMatchSnapshot? = null
 ) {
     fun toGameLaunchConfig(myPlayerId: String, fallbackSeat: Int = 0): GameLaunchConfig {
-        val myIdx = players.indexOfFirst { it.playerId.equals(myPlayerId, ignoreCase = true) }
-            .let { if (it >= 0) it else fallbackSeat.coerceIn(0, (players.size - 1).coerceAtLeast(0)) }
+        // Sort players FIRST so myIdx matches the sorted seats array index accurately!
+        val sortedPlayers = players.sortedBy { it.seatIndex }
+        val myIdx = sortedPlayers.indexOfFirst { it.playerId.equals(myPlayerId, ignoreCase = true) }
+            .let { if (it >= 0) it else fallbackSeat.coerceIn(0, (sortedPlayers.size - 1).coerceAtLeast(0)) }
 
         val parsedVariant = LudoRuleVariant.entries.firstOrNull { it.name.equals(variant, true) } ?: LudoRuleVariant.CLASSIC
         val parsedShape = BoardShape.entries.firstOrNull { it.name.equals(boardShape, true) }
-            ?: when (players.size) {
+            ?: when (sortedPlayers.size) {
                 5 -> BoardShape.FIVE_PLAYER
                 6 -> BoardShape.SIX_PLAYER
                 else -> BoardShape.FOUR_PLAYER
@@ -55,9 +54,10 @@ data class ActiveRoomInfo(
         val parsedMatchType = when (mode.uppercase()) {
             "TEAM_UP" -> MatchType.TEAM_UP
             "FRIENDS", "PRIVATE_CASH" -> MatchType.FRIENDS
+            "TOURNAMENT" -> MatchType.TOURNAMENT
             else -> MatchType.ONLINE
         }
-        val seats = players.sortedBy { it.seatIndex }.mapIndexed { idx, p ->
+        val seats = sortedPlayers.mapIndexed { idx, p ->
             val col = LudoColor.entries.firstOrNull { it.name.equals(p.colorName, true) }
                 ?: LudoColor.entries[idx % LudoColor.entries.size]
             PlayerSeatConfig(
@@ -84,7 +84,7 @@ data class ActiveRoomInfo(
             cashPrizePoolInr = cashPrizePoolInr,
             cashRakeInr = cashRakeInr,
             mySeatIndex = myIdx,
-            isRemoteMultiplayer = seats.any { !it.isBot } && seats.count { !it.isBot } >= 2
+            isRemoteMultiplayer = seats.count { !it.isBot } >= 2
         )
     }
 }

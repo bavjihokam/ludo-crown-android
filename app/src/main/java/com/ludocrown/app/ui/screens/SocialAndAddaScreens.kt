@@ -1,6 +1,11 @@
 package com.ludocrown.app.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +47,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun SocialTabScreen(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig = AdminLiveConfig(),
     friends: List<FriendEntry>,
     history: List<MatchRecord>,
     chatMessages: Map<String, List<ChatMsg>>,
@@ -50,10 +56,12 @@ fun SocialTabScreen(
     onAddFriend: (String) -> Unit,
     onChallengeFriend: (FriendEntry) -> Unit,
     onJoinInvitedRoom: (roomCode: String) -> Unit,
+    onLaunchRoomDirectly: (ActiveRoomInfo, Int) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
     val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
+    val isChatMuted = adminConfig.mutedUsernames.any { it.equals(profile.name, true) || it.equals(myPlayerId, true) }
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0=CHATS, 1=FRIENDS, 2=LAST PLAYED
     var openChatFriend by remember { mutableStateOf<FriendEntry?>(null) }
     var draftMsg by remember { mutableStateOf("") }
@@ -61,6 +69,9 @@ fun SocialTabScreen(
     var newFriendName by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var pendingInviteRoomCode by remember { mutableStateOf<String?>(null) }
+    var pendingInviteFriendName by remember { mutableStateOf("") }
+    var launchedInviteCode by remember { mutableStateOf("") }
 
     // 100% Real Multi-Device MongoDB Friends, Requests & Chat State
     var realFriends by remember { mutableStateOf<List<FriendEntry>>(emptyList()) }
@@ -85,6 +96,21 @@ fun SocialTabScreen(
         while (openChatFriend?.id == peer.id) {
             dbApi.fetchChatThreadMongo(myPlayerId, peer.id) { activeThread = it }
             delay(3000)
+        }
+    }
+
+    // Poll pending 1-on-1 DM room invite so the INVITER automatically launches into the match when the friend taps JOIN!
+    LaunchedEffect(pendingInviteRoomCode) {
+        val code = pendingInviteRoomCode ?: return@LaunchedEffect
+        while (pendingInviteRoomCode == code && launchedInviteCode != code) {
+            delay(2000)
+            dbApi.pollRoomByCode(code) { updated ->
+                if (updated != null && updated.players.size >= 2 && launchedInviteCode != code) {
+                    launchedInviteCode = code
+                    pendingInviteRoomCode = null
+                    onLaunchRoomDirectly(updated, 0)
+                }
+            }
         }
     }
 
@@ -182,9 +208,16 @@ fun SocialTabScreen(
                         Text(if (friend.online) "🟢 Online Now" else "⚪ Offline", color = if (friend.online) Color(0xFF4ADE80) else Color(0xFF94A3B8), fontSize = 10.sp)
                     }
                     RoyalGreenPillButton("🎲 INVITE", {
+                        if (isChatMuted) {
+                            onShowToast("🔇 You are currently muted by Admin.")
+                            return@RoyalGreenPillButton
+                        }
                         val code = "FRN${(100000..999999).random()}"
-                        dbApi.createPrivateRoom(code, myPlayerId, profile.name, 2, "SUPREME") { ok, _, _ ->
+                        dbApi.createPrivateRoom(code, myPlayerId, profile.name, 2, "SUPREME") { ok, _, err ->
                             if (ok) {
+                                launchedInviteCode = ""
+                                pendingInviteRoomCode = code
+                                pendingInviteFriendName = friend.name
                                 dbApi.sendChatMsgMongo(
                                     fromId = myPlayerId,
                                     fromName = profile.name,
@@ -195,11 +228,44 @@ fun SocialTabScreen(
                                 ) {
                                     dbApi.fetchChatThreadMongo(myPlayerId, friend.id) { activeThread = it }
                                 }
-                                onShowToast("🎲 Room $code invite sent to ${friend.name}!")
-                                onJoinInvitedRoom(code)
+                                onShowToast("🎲 Room $code invite sent! Waiting for ${friend.name} to join...")
+                            } else {
+                                onShowToast(err.ifBlank { "Unable to create invite room" })
                             }
                         }
                     })
+                }
+                if (pendingInviteRoomCode != null) {
+                    val waitCode = pendingInviteRoomCode!!
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF064E3B))
+                            .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "⏳ Waiting for $pendingInviteFriendName to join $waitCode...",
+                            color = LudoPalette.GoldText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "✖ Cancel",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.clickable {
+                                dbApi.leaveRoom(waitCode, myPlayerId)
+                                pendingInviteRoomCode = null
+                            }
+                        )
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -244,6 +310,10 @@ fun SocialTabScreen(
                     Spacer(Modifier.width(6.dp))
                     IconButton(
                         onClick = {
+                            if (isChatMuted) {
+                                onShowToast("🔇 Chat muted by Super Admin")
+                                return@IconButton
+                            }
                             if (draftMsg.isNotBlank()) {
                                 val txt = draftMsg.trim()
                                 draftMsg = ""
@@ -483,6 +553,7 @@ fun SocialTabScreen(
 @Composable
 fun AddaTabScreen(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig = AdminLiveConfig(),
     rooms: List<AddaRoom>,
     lanManager: LanMultiplayerManager,
     cloudManager: CloudMultiplayerManager,
@@ -490,7 +561,9 @@ fun AddaTabScreen(
     onCreateRoom: (String, String) -> Unit,
     onQuickPlayFromAdda: () -> Unit
 ) {
-    val netState by lanManager.state.collectAsState()
+    val context = LocalContext.current
+    val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
+    val isMuted = adminConfig.mutedUsernames.any { it.equals(profile.name, true) || it.equals(myPlayerId, true) }
     val voiceState by cloudVoice.state.collectAsState()
     var activeRoom by remember { mutableStateOf<AddaRoom?>(null) }
     var roomChat by remember { mutableStateOf(listOf("Host: Welcome to Ludo Crown Global 4G/5G Voice Adda! 🎙️🎲", "Priya99: Anyone ready for 4P Classic?")) }
@@ -499,13 +572,29 @@ fun AddaTabScreen(
     var newTitle by remember { mutableStateOf("") }
     var newTopic by remember { mutableStateOf("") }
 
-    LaunchedEffect(activeRoom) {
-        val rm = activeRoom ?: return@LaunchedEffect
-        cloudManager.joinAddaChannel(rm.id, profile.name)
-        cloudVoice.joinVoiceChannel(rm.id)
-        cloudManager.onRoomEvent = { topic, payload ->
-            if (topic.endsWith(rm.id) && payload.startsWith("ADDA_MSG|")) {
-                roomChat = roomChat + payload.removePrefix("ADDA_MSG|")
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && !isMuted) {
+            cloudVoice.setMicLive(true, profile.name)
+        }
+    }
+
+    DisposableEffect(activeRoom?.id) {
+        val rm = activeRoom
+        if (rm != null) {
+            cloudManager.joinAddaChannel(rm.id, profile.name)
+            cloudVoice.joinVoiceChannel(rm.id)
+            cloudManager.onRoomEvent = { topic, payload ->
+                if (topic.endsWith(rm.id) && payload.startsWith("ADDA_MSG|")) {
+                    roomChat = (roomChat + payload.removePrefix("ADDA_MSG|")).takeLast(120)
+                }
+            }
+        }
+        onDispose {
+            if (rm != null) {
+                cloudVoice.setMicLive(false, profile.name)
+                cloudVoice.stopAll()
+                cloudManager.leaveAddaChannel(rm.id)
+                cloudManager.onRoomEvent = null
             }
         }
     }
@@ -550,8 +639,8 @@ fun AddaTabScreen(
             val room = activeRoom!!
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 GoldBackButton(onClick = {
-                    lanManager.setMicEnabled(false)
                     cloudVoice.setMicLive(false, profile.name)
+                    cloudVoice.stopAll()
                     activeRoom = null
                 })
                 Spacer(Modifier.width(10.dp))
@@ -565,6 +654,7 @@ fun AddaTabScreen(
 
             // Speaker Stage
             RoyalModalPanel(title = "VOICE STAGE") {
+                val liveMic = voiceState.micLive
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     (room.speakers + profile.name).distinct().take(4).forEach { sp ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
@@ -572,7 +662,7 @@ fun AddaTabScreen(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (sp == profile.name && netState.micEnabled) Color(0xFF16A34A) else Color(0xFF1D4ED8))
+                                    .background(if (sp == profile.name && liveMic) Color(0xFF16A34A) else Color(0xFF1D4ED8))
                                     .border(2.5.dp, LudoPalette.GoldBorder, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -583,17 +673,29 @@ fun AddaTabScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                val liveMic = voiceState.micLive || netState.micEnabled
                 if (voiceState.activeSpeakerName != null) {
                     Text("🔊 Speaking: ${voiceState.activeSpeakerName}", color = Color(0xFF4ADE80), fontSize = 11.sp, fontWeight = FontWeight.Black)
                     Spacer(Modifier.height(4.dp))
                 }
                 RoyalBluePillButton(
-                    text = if (liveMic) "🎙️ 4G/5G MIC ON (LIVE)" else "🔇 TAP TO SPEAK (4G/5G)",
+                    text = when {
+                        isMuted -> "🔇 MUTED BY ADMIN"
+                        liveMic -> "🎙️ 4G/5G MIC ON (LIVE)"
+                        else -> "🔇 TAP TO SPEAK (4G/5G)"
+                    },
+                    enabled = !isMuted,
                     onClick = {
                         val next = !liveMic
-                        lanManager.setMicEnabled(next)
-                        cloudVoice.setMicLive(next, profile.name)
+                        if (next) {
+                            val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (hasPerm) {
+                                cloudVoice.setMicLive(true, profile.name)
+                            } else {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        } else {
+                            cloudVoice.setMicLive(false, profile.name)
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(0.82f)
                 )
@@ -624,9 +726,9 @@ fun AddaTabScreen(
                 Spacer(Modifier.width(6.dp))
                 IconButton(
                     onClick = {
-                        if (msgDraft.isNotBlank()) {
+                        if (!isMuted && msgDraft.isNotBlank()) {
                             val clean = msgDraft.trim()
-                            roomChat = roomChat + "${profile.name}: $clean"
+                            roomChat = (roomChat + "${profile.name}: $clean").takeLast(120)
                             cloudManager.sendAddaChat(room.id, profile.name, clean)
                             msgDraft = ""
                         }

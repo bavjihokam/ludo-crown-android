@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -17,14 +18,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ludocrown.app.data.*
+import com.ludocrown.app.network.CloudDatabaseApi
 import com.ludocrown.app.network.CloudNetState
 import com.ludocrown.app.network.RegisteredPlayerSummary
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
+import java.util.Locale
+import kotlin.math.abs
 
 private enum class AdminSection(val icon: String, val label: String) {
     OVERVIEW("📊", "Overview"),
@@ -40,8 +44,13 @@ private enum class AdminSection(val icon: String, val label: String) {
     AUDIT("🔐", "Security")
 }
 
+private fun formatDecimalDraft(v: Double): String {
+    val s = String.format(Locale.US, "%.2f", v)
+    return if (s.endsWith(".00")) s.dropLast(3) else s.trimEnd('0').trimEnd('.')
+}
+
 /**
- * Full 11-Module Deep-Level Super Admin Console (PIN-Locked, Cloud & MongoDB Synced with Next.js Web Admin!)
+ * Full 11-Module Deep-Level Super Admin Console (Server-Verified PIN Token, Cloud & MongoDB Synced!)
  */
 @Composable
 fun SuperAdminConsoleScreen(
@@ -50,6 +59,7 @@ fun SuperAdminConsoleScreen(
     profile: PlayerProfile,
     friends: List<FriendEntry>,
     cloudState: CloudNetState,
+    dbApi: CloudDatabaseApi,
     allDeposits: List<DepositReqItem>,
     allWithdrawals: List<WithdrawReqItem>,
     allKycs: List<KycReqItem>,
@@ -86,11 +96,34 @@ fun SuperAdminConsoleScreen(
     onSendTestPush: (String) -> Unit,
     onBack: () -> Unit
 ) {
-    var unlocked by remember { mutableStateOf(false) }
+    var unlocked by remember { mutableStateOf(dbApi.hasAdminToken()) }
     var pinInput by remember { mutableStateOf("") }
-    var pinError by remember { mutableStateOf(false) }
+    var pinErrorMsg by remember { mutableStateOf("") }
+    var pinVerifying by remember { mutableStateOf(false) }
     var section by remember { mutableStateOf(AdminSection.OVERVIEW) }
     var editingWalletPlayer by remember { mutableStateOf<RegisteredPlayerSummary?>(null) }
+
+    fun submitPinVerify() {
+        if (pinVerifying || pinInput.length < 4) {
+            if (pinInput.length < 4) pinErrorMsg = "Enter at least 4 digits"
+            return
+        }
+        pinVerifying = true
+        pinErrorMsg = ""
+        dbApi.verifyAdminPinInMongo(pinInput) { ok, _, err ->
+            pinVerifying = false
+            if (ok) {
+                unlocked = true
+                pinInput = ""
+                pinErrorMsg = ""
+                onRefreshDbPlayers()
+                onRefreshAdminRmg()
+            } else {
+                pinErrorMsg = err.ifBlank { "Incorrect Admin PIN" }
+                pinInput = ""
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -98,7 +131,7 @@ fun SuperAdminConsoleScreen(
             .background(Brush.verticalGradient(listOf(Color(0xFF061029), Color(0xFF030712))))
     ) {
         if (!unlocked) {
-            // PIN Gate Screen (Default PIN: 2580)
+            // Server-Authenticated PIN Gate (4–8 Digits, Zero Hardcoded PIN!)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -110,24 +143,24 @@ fun SuperAdminConsoleScreen(
             ) {
                 RoyalModalPanel(title = "🛡️ SUPER ADMIN ACCESS", ribbonRed = true, onClose = onBack) {
                     Text(
-                        "Enter Super Admin PIN (Default: 2580)",
+                        "Enter Server-Verified Super Admin PIN (4–8 digits)",
                         color = Color(0xFF93C5FD),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(12.dp))
 
-                    // PIN Dots Display
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (i in 0 until 4) {
+                    val slotCount = maxOf(4, pinInput.length).coerceAtMost(8)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (i in 0 until slotCount) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(if (slotCount > 5) 34.dp else 44.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(Color(0xFF0A1D4D))
                                     .border(
                                         2.dp,
-                                        if (pinError) Color(0xFFEF4444) else if (i < pinInput.length) LudoPalette.GoldGlow else Color(0xFF334155),
+                                        if (pinErrorMsg.isNotBlank()) Color(0xFFEF4444) else if (i < pinInput.length) LudoPalette.GoldGlow else Color(0xFF334155),
                                         RoundedCornerShape(10.dp)
                                     ),
                                 contentAlignment = Alignment.Center
@@ -135,19 +168,22 @@ fun SuperAdminConsoleScreen(
                                 Text(
                                     if (i < pinInput.length) "●" else "",
                                     color = LudoPalette.GoldText,
-                                    fontSize = 20.sp
+                                    fontSize = 18.sp
                                 )
                             }
                         }
                     }
 
-                    if (pinError) {
+                    if (pinErrorMsg.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        Text("Incorrect PIN! Try again.", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Black)
+                        Text(pinErrorMsg, color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    }
+                    if (pinVerifying) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("⏳ Verifying PIN with MongoDB...", color = LudoPalette.GoldText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(14.dp))
 
-                    // Numeric Keypad
                     val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("CLR", "0", "OK"))
                     rows.forEach { r ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 4.dp)) {
@@ -158,19 +194,13 @@ fun SuperAdminConsoleScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (key == "OK") Color(0xFF15803D) else if (key == "CLR") Color(0xFF991B1B) else Color(0xFF1E3A8A))
                                         .border(1.5.dp, LudoPalette.GoldBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            pinError = false
+                                        .clickable(enabled = !pinVerifying) {
+                                            pinErrorMsg = ""
                                             when (key) {
                                                 "CLR" -> pinInput = ""
-                                                "OK" -> {
-                                                    if (pinInput == adminConfig.adminPin) unlocked = true
-                                                    else { pinError = true; pinInput = "" }
-                                                }
-                                                else -> if (pinInput.length < 4) {
+                                                "OK" -> submitPinVerify()
+                                                else -> if (pinInput.length < 8) {
                                                     pinInput += key
-                                                    if (pinInput.length == 4 && pinInput == adminConfig.adminPin) {
-                                                        unlocked = true
-                                                    }
                                                 }
                                             }
                                         },
@@ -193,7 +223,6 @@ fun SuperAdminConsoleScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top Admin Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -206,7 +235,7 @@ fun SuperAdminConsoleScreen(
                     GoldBackButton(onClick = onBack)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        OutlinedArcadeText("🛡️ SUPER ADMIN v7.2", fontSize = 16.sp, color = LudoPalette.GoldText)
+                        OutlinedArcadeText("🛡️ SUPER ADMIN v7.3", fontSize = 16.sp, color = LudoPalette.GoldText)
                         Text(
                             if (cloudState.connected) "🌐 Synced Live with Web Dashboard" else "⚡ Local Admin Mode",
                             color = if (cloudState.connected) Color(0xFF4ADE80) else Color(0xFFFACC15),
@@ -215,22 +244,33 @@ fun SuperAdminConsoleScreen(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (adminConfig.maintenanceMode) Color(0xFFDC2626) else Color(0xFF15803D))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        if (adminConfig.maintenanceMode) "MAINT ON" else "LIVE",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1E3A8A))
+                            .clickable {
+                                dbApi.clearAdminToken()
+                                unlocked = false
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("🔒", color = Color.White, fontSize = 11.sp) }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (adminConfig.maintenanceMode) Color(0xFFDC2626) else Color(0xFF15803D))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            if (adminConfig.maintenanceMode) "MAINT ON" else "LIVE",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                 }
             }
 
-            // Horizontal 9-Module Tab Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -262,7 +302,6 @@ fun SuperAdminConsoleScreen(
                 }
             }
 
-            // Active Admin Section Content
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -292,7 +331,7 @@ fun SuperAdminConsoleScreen(
                         onAdjustPlayerCash = onAdjustPlayerCash,
                         onOpenUserWalletEditor = { editingWalletPlayer = it }
                     )
-                    AdminSection.LIVE_CONTROL -> LiveControlAdminTab(onOpenLiveSpectate)
+                    AdminSection.LIVE_CONTROL -> LiveControlAdminTab(dbApi, onOpenLiveSpectate)
                     AdminSection.LIVE_OPS -> LiveOpsAdminTab(adminConfig, onUpdateConfig)
                     AdminSection.ECONOMY -> EconomyAdminTab(adminConfig, profile, onUpdateConfig, onAdjustPlayerWallet, onResetDailyLimits)
                     AdminSection.STORE_PROMOS -> StoreAndPromosAdminTab(adminConfig, profile, onUpdateConfig, onTogglePlayerVipNoAds)
@@ -312,12 +351,11 @@ fun SuperAdminConsoleScreen(
                         onAdjustPlayerWallet = onAdjustPlayerWallet
                     )
                     AdminSection.INVENTORY -> CosmeticsAdminTab(adminConfig, profile, onUpdateConfig, onUnlockAllCosmetics)
-                    AdminSection.AUDIT -> SecurityAuditAdminTab(adminConfig, auditLogs, onUpdateConfig)
+                    AdminSection.AUDIT -> SecurityAuditAdminTab(auditLogs, onUpdateConfig)
                 }
             }
         }
 
-        // User-Wise 5-Bucket Wallet Editor Modal (Diamonds, Coins, Real Money Deposit, Real Cash Winnings, Bonus)
         editingWalletPlayer?.let { targetPl ->
             UserWalletEditDialog(
                 player = targetPl,
@@ -377,7 +415,7 @@ private fun AdminSwitchRow(label: String, checked: Boolean, onCheckedChange: (Bo
 }
 
 @Composable
-private fun LiveControlAdminTab(onOpenLiveSpectate: () -> Unit) {
+private fun LiveControlAdminTab(dbApi: CloudDatabaseApi, onOpenLiveSpectate: () -> Unit) {
     val activeMatch by LiveMatchBridge.liveMatch.collectAsState()
     val isPaused by LiveMatchBridge.paused.collectAsState()
     val queuedDiceBySeat by LiveMatchBridge.queuedDiceBySeat.collectAsState()
@@ -393,12 +431,20 @@ private fun LiveControlAdminTab(onOpenLiveSpectate: () -> Unit) {
             RoyalBluePillButton("📺 Open Live Spectate Arena", onOpenLiveSpectate, modifier = Modifier.fillMaxWidth())
         }
     } else {
+        val rc = LiveMatchBridge.currentRoomCode()
         LiveMatchDirectorPanel(
             match = activeMatch!!,
             isPaused = isPaused,
             queuedDiceBySeat = queuedDiceBySeat,
             repeatLockSeats = repeatLockSeats,
-            onCommand = { LiveMatchBridge.dispatchCommand(it) }
+            onCommand = { cmd ->
+                LiveMatchBridge.dispatchCommand(cmd)
+                when (cmd) {
+                    is AdminMatchCommand.SetPlayerDice -> dbApi.setAdminDiceInMongo(cmd.seatIndex, cmd.value, cmd.repeatLock, rc)
+                    is AdminMatchCommand.ClearAllDice -> dbApi.clearAllAdminDiceInMongo(rc)
+                    else -> {}
+                }
+            }
         )
     }
 }
@@ -432,7 +478,7 @@ private fun OverviewAdminTab(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             RoyalBluePillButton("📺 Live Spectate", onOpenLiveSpectate, modifier = Modifier.weight(1f))
-            RoyalGreenPillButton("🔔 Test Push", { onSendTestPush("📢 Admin Test Alert: Ludo Crown v4.0 Live Ops Connected!") }, modifier = Modifier.weight(1f))
+            RoyalGreenPillButton("🔔 Test Push", { onSendTestPush("📢 Admin Test Alert: Ludo Crown v7.3 Live Ops Connected!") }, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -481,7 +527,7 @@ private fun LiveOpsAdminTab(
 
     AdminCard("🚧 MAINTENANCE MODE & MESSAGE") {
         AdminSwitchRow("Enable Maintenance Lock", cfg.maintenanceMode) { on ->
-            onUpdateConfig("MAINTENANCE_MODE", "Set maintenance=$on") { it.copy(maintenanceMode = on, maintenanceMessage = maintDraft) }
+            onUpdateConfig("MAINTENANCE_MODE", "Set maintenance=$on") { it.copy(maintenanceMode = on, maintenanceMessage = maintDraft.trim()) }
         }
         OutlinedTextField(
             value = maintDraft,
@@ -489,6 +535,9 @@ private fun LiveOpsAdminTab(
             label = { Text("Maintenance Screen Message") },
             modifier = Modifier.fillMaxWidth()
         )
+        RoyalBluePillButton("💾 SAVE MAINTENANCE MESSAGE", {
+            onUpdateConfig("SAVE_MAINT_MSG", maintDraft.trim()) { it.copy(maintenanceMessage = maintDraft.trim()) }
+        }, modifier = Modifier.fillMaxWidth())
     }
 
     AdminCard("🎛️ FEATURE FLAG KILL-SWITCHES (INSTANT CLOUD SYNC)") {
@@ -585,7 +634,7 @@ private fun StoreAndPromosAdminTab(
         }
         RoyalGreenPillButton("+ CREATE PROMO CODE", {
             if (newPromoCode.isNotBlank()) {
-                val item = PromoCodeItem(newPromoCode.trim(), newPromoCoins.toIntOrNull() ?: 1000, newPromoDiamonds.toIntOrNull() ?: 10, true)
+                val item = PromoCodeItem(newPromoCode.trim(), newPromoCoins.toIntOrNull() ?: 0, newPromoDiamonds.toIntOrNull() ?: 0, true)
                 onUpdateConfig("ADD_PROMO", item.code) { it.copy(promoCodes = listOf(item) + it.promoCodes.filter { p -> p.code != item.code }) }
                 newPromoCode = ""
             }
@@ -796,13 +845,13 @@ private fun UsersModerationAdminTab(
                         }
                     }
                     Text(
-                        "🪙 ${formatCoins(pl.coins)}  •  💎 ${pl.diamonds}  •  💵 Total ₹${pl.totalCashInr.toInt()}",
+                        "🪙 ${formatCoins(pl.coins)}  •  💎 ${pl.diamonds}  •  💵 Total ${RmgWalletMath.formatInr(pl.totalCashInr)}",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
                     )
                     Text(
-                        "Dep (Real Money): ₹${pl.cashDeposit.toInt()}  |  Cash (Win): ₹${pl.cashWinnings.toInt()}  |  Bon: ₹${pl.cashBonus.toInt()}",
+                        "Dep: ${RmgWalletMath.formatInr(pl.cashDeposit)}  |  Cash: ${RmgWalletMath.formatInr(pl.cashWinnings)}  |  Bon: ${RmgWalletMath.formatInr(pl.cashBonus)}",
                         color = Color(0xFF4ADE80),
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp
@@ -842,7 +891,7 @@ private fun UsersModerationAdminTab(
     }
 
     AdminCard("👥 BAN / MUTE USER MODERATION") {
-        OutlinedTextField(value = targetUser, onValueChange = { targetUser = it }, label = { Text("Username to Ban / Unban") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = targetUser, onValueChange = { targetUser = it }, label = { Text("Username to Ban / Mute") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
@@ -896,7 +945,7 @@ private fun UsersModerationAdminTab(
             RoyalGreenPillButton("+5K", { onAdjustPlayerWallet(5000, 0, 0) })
         }
         friends.forEach { f ->
-            val banned = f.name in cfg.bannedUsernames
+            val banned = cfg.bannedUsernames.any { it.equals(f.name, true) }
             Row(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF071333)).padding(8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -910,7 +959,7 @@ private fun UsersModerationAdminTab(
                     fontSize = 11.sp,
                     modifier = Modifier.clickable {
                         onUpdateConfig(if (banned) "UNBAN_USER" else "BAN_USER", f.name) {
-                            it.copy(bannedUsernames = if (banned) it.bannedUsernames - f.name else it.bannedUsernames + f.name)
+                            it.copy(bannedUsernames = if (banned) it.bannedUsernames.filterNot { n -> n.equals(f.name, true) }.toSet() else it.bannedUsernames + f.name)
                         }
                     }
                 )
@@ -949,25 +998,27 @@ private fun CosmeticsAdminTab(
 
 @Composable
 private fun SecurityAuditAdminTab(
-    cfg: AdminLiveConfig,
     auditLogs: List<AdminAuditEntry>,
     onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit
 ) {
     var newPin by remember { mutableStateOf("") }
 
     AdminCard("🔐 ADMIN PIN & SECURITY") {
-        Text("Role: SUPER_ADMIN • Current PIN: ${cfg.adminPin}", color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("Role: SUPER_ADMIN • Server-Verified Token Session Active", color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("Manage PIN securely via Web Admin Security tab or enter a new 4–8 digit PIN below:", color = Color(0xFFBFDBFE), fontSize = 11.sp)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = newPin,
-                onValueChange = { newPin = it.filter(Char::isDigit).take(4) },
-                label = { Text("New 4-Digit PIN") },
+                onValueChange = { newPin = it.filter(Char::isDigit).take(8) },
+                label = { Text("New 4–8 Digit PIN") },
+                visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.weight(1f)
             )
             RoyalGreenPillButton("UPDATE", {
-                if (newPin.length == 4) {
-                    onUpdateConfig("CHANGE_PIN", "Updated Super Admin PIN") { it.copy(adminPin = newPin) }
+                if (newPin.length in 4..8) {
+                    val cleanPin = newPin
+                    onUpdateConfig("CHANGE_PIN", "Updated Super Admin PIN") { it.copy(adminPin = cleanPin) }
                     newPin = ""
                 }
             })
@@ -1027,9 +1078,6 @@ private fun RmgCashAdminTab(
     AdminCard("🎛️ RMG MASTER SWITCHES & UPI SETTINGS") {
         AdminSwitchRow("💵 Real Money Betting Mode ON", cfg.rmgEnabled) { v ->
             onUpdateConfig("RMG_ENABLED", "$v") { it.copy(rmgEnabled = v) }
-        }
-        AdminSwitchRow("⚡ Allow Instant Test Top-Up", cfg.rmgAllowTestTopup) { v ->
-            onUpdateConfig("RMG_TEST_TOPUP", "$v") { it.copy(rmgAllowTestTopup = v) }
         }
         AdminSwitchRow("🪪 Require KYC Before Withdraw", cfg.kycRequiredForWithdraw) { v ->
             onUpdateConfig("RMG_KYC_REQ", "$v") { it.copy(kycRequiredForWithdraw = v) }
@@ -1118,7 +1166,7 @@ private fun RmgCashAdminTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(pl.name, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
                         Text(
-                            "💎${pl.diamonds} • Dep ₹${pl.cashDeposit.toInt()} • Cash ₹${pl.cashWinnings.toInt()} • Bon ₹${pl.cashBonus.toInt()}",
+                            "💎${pl.diamonds} • Dep ${RmgWalletMath.formatInr(pl.cashDeposit)} • Cash ${RmgWalletMath.formatInr(pl.cashWinnings)} • Bon ${RmgWalletMath.formatInr(pl.cashBonus)}",
                             color = Color(0xFF4ADE80),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -1243,25 +1291,31 @@ private fun UserWalletEditDialog(
         reason: String
     ) -> Unit
 ) {
-    var editMode by remember(player.playerId) { mutableStateOf("SET") } // "SET" or "DELTA"
+    val initDep = remember(player.playerId) { formatDecimalDraft(player.cashDeposit) }
+    val initWin = remember(player.playerId) { formatDecimalDraft(player.cashWinnings) }
+    val initBon = remember(player.playerId) { formatDecimalDraft(player.cashBonus) }
+
+    var editMode by remember(player.playerId) { mutableStateOf("SET") }
     var diamondsDraft by remember(player.playerId) { mutableStateOf(player.diamonds.toString()) }
     var coinsDraft by remember(player.playerId) { mutableStateOf(player.coins.toString()) }
-    var depositDraft by remember(player.playerId) { mutableStateOf(player.cashDeposit.toInt().toString()) }
-    var winningsDraft by remember(player.playerId) { mutableStateOf(player.cashWinnings.toInt().toString()) }
-    var bonusDraft by remember(player.playerId) { mutableStateOf(player.cashBonus.toInt().toString()) }
+    var depositDraft by remember(player.playerId) { mutableStateOf(initDep) }
+    var winningsDraft by remember(player.playerId) { mutableStateOf(initWin) }
+    var bonusDraft by remember(player.playerId) { mutableStateOf(initBon) }
     var kycDraft by remember(player.playerId) { mutableStateOf(player.kycStatus.ifBlank { "UNVERIFIED" }) }
     var noAdsDraft by remember(player.playerId) { mutableStateOf(player.noAds) }
     var kingPassDraft by remember(player.playerId) { mutableStateOf(player.kingPassActive) }
     var reasonDraft by remember(player.playerId) { mutableStateOf("Admin User-Wise Wallet Update") }
+    var formError by remember(player.playerId) { mutableStateOf("") }
 
     fun switchMode(next: String) {
         editMode = next
+        formError = ""
         if (next == "SET") {
             diamondsDraft = player.diamonds.toString()
             coinsDraft = player.coins.toString()
-            depositDraft = player.cashDeposit.toInt().toString()
-            winningsDraft = player.cashWinnings.toInt().toString()
-            bonusDraft = player.cashBonus.toInt().toString()
+            depositDraft = initDep
+            winningsDraft = initWin
+            bonusDraft = initBon
         } else {
             diamondsDraft = "0"
             coinsDraft = "0"
@@ -1299,12 +1353,12 @@ private fun UserWalletEditDialog(
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF0A1B44))
                 .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(18.dp))
-                .clickable(enabled = false) {}
+                // Real pointer consumer so tapping inside the dialog NEVER dismisses it!
+                .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1328,7 +1382,6 @@ private fun UserWalletEditDialog(
                 ) { Text("✕", color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp) }
             }
 
-            // Current Live 5-Bucket Summary
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1344,14 +1397,13 @@ private fun UserWalletEditDialog(
                     fontSize = 12.sp
                 )
                 Text(
-                    "💵 Real Money (Dep): ₹${player.cashDeposit.toInt()}  •  🏆 Real Cash (Win): ₹${player.cashWinnings.toInt()}  •  🎁 Bon: ₹${player.cashBonus.toInt()}",
+                    "💵 Real Money (Dep): ${RmgWalletMath.formatInr(player.cashDeposit)}  •  🏆 Real Cash (Win): ${RmgWalletMath.formatInr(player.cashWinnings)}  •  🎁 Bon: ${RmgWalletMath.formatInr(player.cashBonus)}",
                     color = Color(0xFF4ADE80),
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp
                 )
             }
 
-            // Mode Switcher (SET EXACT vs ADD/DEDUCT)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 val isSet = editMode == "SET"
                 Box(
@@ -1377,7 +1429,6 @@ private fun UserWalletEditDialog(
                 ) { Text("➕ / ➖ ADD/DEDUCT", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
             }
 
-            // Quick 1-Tap Presets
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1387,10 +1438,10 @@ private fun UserWalletEditDialog(
                 listOf(
                     "+100 💎" to { diamondsDraft = ((diamondsDraft.toIntOrNull() ?: 0) + 100).toString() },
                     "+500 💎" to { diamondsDraft = ((diamondsDraft.toIntOrNull() ?: 0) + 500).toString() },
-                    "+₹100 Dep" to { depositDraft = ((depositDraft.toDoubleOrNull() ?: 0.0) + 100).toInt().toString() },
-                    "+₹500 Dep" to { depositDraft = ((depositDraft.toDoubleOrNull() ?: 0.0) + 500).toInt().toString() },
-                    "+₹500 Cash" to { winningsDraft = ((winningsDraft.toDoubleOrNull() ?: 0.0) + 500).toInt().toString() },
-                    "+₹100 Bon" to { bonusDraft = ((bonusDraft.toDoubleOrNull() ?: 0.0) + 100).toInt().toString() }
+                    "+₹100 Dep" to { depositDraft = formatDecimalDraft((depositDraft.toDoubleOrNull() ?: 0.0) + 100.0) },
+                    "+₹500 Dep" to { depositDraft = formatDecimalDraft((depositDraft.toDoubleOrNull() ?: 0.0) + 500.0) },
+                    "+₹500 Cash" to { winningsDraft = formatDecimalDraft((winningsDraft.toDoubleOrNull() ?: 0.0) + 500.0) },
+                    "+₹100 Bon" to { bonusDraft = formatDecimalDraft((bonusDraft.toDoubleOrNull() ?: 0.0) + 100.0) }
                 ).forEach { (lbl, act) ->
                     Box(
                         modifier = Modifier
@@ -1403,18 +1454,17 @@ private fun UserWalletEditDialog(
                 }
             }
 
-            // 5 Editable Numeric Inputs
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = diamondsDraft,
-                    onValueChange = { diamondsDraft = filterNum(it, false) },
+                    onValueChange = { diamondsDraft = filterNum(it, false); formError = "" },
                     label = { Text(if (editMode == "SET") "💎 Diamonds" else "💎 +/- Amt") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
                     value = coinsDraft,
-                    onValueChange = { coinsDraft = filterNum(it, false) },
+                    onValueChange = { coinsDraft = filterNum(it, false); formError = "" },
                     label = { Text(if (editMode == "SET") "🪙 Coins" else "🪙 +/- Amt") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -1423,14 +1473,14 @@ private fun UserWalletEditDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = depositDraft,
-                    onValueChange = { depositDraft = filterNum(it, true) },
+                    onValueChange = { depositDraft = filterNum(it, true); formError = "" },
                     label = { Text(if (editMode == "SET") "💵 Real Money (Dep ₹)" else "💵 Dep ₹ +/-") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
                     value = winningsDraft,
-                    onValueChange = { winningsDraft = filterNum(it, true) },
+                    onValueChange = { winningsDraft = filterNum(it, true); formError = "" },
                     label = { Text(if (editMode == "SET") "🏆 Real Cash (Win ₹)" else "🏆 Cash ₹ +/-") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -1438,13 +1488,12 @@ private fun UserWalletEditDialog(
             }
             OutlinedTextField(
                 value = bonusDraft,
-                onValueChange = { bonusDraft = filterNum(it, true) },
+                onValueChange = { bonusDraft = filterNum(it, true); formError = "" },
                 label = { Text(if (editMode == "SET") "🎁 Bonus Cash (₹)" else "🎁 Bonus ₹ +/-") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // KYC Quick Chips + VIP Flags
             Text("🪪 KYC Status:", color = Color(0xFFBFDBFE), fontWeight = FontWeight.Bold, fontSize = 11.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 listOf("UNVERIFIED", "PENDING", "VERIFIED", "REJECTED").forEach { st ->
@@ -1472,21 +1521,38 @@ private fun UserWalletEditDialog(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Save / Credit / Deduct Action Buttons
+            if (formError.isNotBlank()) {
+                Text(formError, color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+
             if (editMode == "SET") {
                 RoyalGreenPillButton(
                     text = "💾 SAVE EXACT BALANCES LIVE",
                     onClick = {
+                        if (coinsDraft.isBlank() || diamondsDraft.isBlank() || depositDraft.isBlank() || winningsDraft.isBlank() || bonusDraft.isBlank()) {
+                            formError = "All balance fields must have a valid number (type 0 to zero out)."
+                            return@RoyalGreenPillButton
+                        }
+                        val cVal = coinsDraft.toIntOrNull()
+                        val dVal = diamondsDraft.toIntOrNull()
+                        val depVal = depositDraft.toDoubleOrNull()
+                        val winVal = winningsDraft.toDoubleOrNull()
+                        val bonVal = bonusDraft.toDoubleOrNull()
+                        if (cVal == null || dVal == null || depVal == null || winVal == null || bonVal == null) {
+                            formError = "Invalid number format."
+                            return@RoyalGreenPillButton
+                        }
+                        // Send ONLY fields that actually changed so live earnings aren't overwritten!
                         onSubmit(
                             "SET",
-                            coinsDraft.toIntOrNull() ?: player.coins,
-                            diamondsDraft.toIntOrNull() ?: player.diamonds,
-                            depositDraft.toDoubleOrNull() ?: player.cashDeposit,
-                            winningsDraft.toDoubleOrNull() ?: player.cashWinnings,
-                            bonusDraft.toDoubleOrNull() ?: player.cashBonus,
-                            kycDraft,
-                            noAdsDraft,
-                            kingPassDraft,
+                            if (cVal != player.coins) cVal else null,
+                            if (dVal != player.diamonds) dVal else null,
+                            if (abs(depVal - player.cashDeposit) > 0.005) depVal else null,
+                            if (abs(winVal - player.cashWinnings) > 0.005) winVal else null,
+                            if (abs(bonVal - player.cashBonus) > 0.005) bonVal else null,
+                            if (!kycDraft.equals(player.kycStatus, true)) kycDraft else null,
+                            if (noAdsDraft != player.noAds) noAdsDraft else null,
+                            if (kingPassDraft != player.kingPassActive) kingPassDraft else null,
                             reasonDraft.trim().ifBlank { "Admin User-Wise Wallet Edit" }
                         )
                     },
@@ -1499,14 +1565,14 @@ private fun UserWalletEditDialog(
                         onClick = {
                             onSubmit(
                                 "DELTA",
-                                coinsDraft.toIntOrNull() ?: 0,
-                                diamondsDraft.toIntOrNull() ?: 0,
-                                depositDraft.toDoubleOrNull() ?: 0.0,
-                                winningsDraft.toDoubleOrNull() ?: 0.0,
-                                bonusDraft.toDoubleOrNull() ?: 0.0,
-                                kycDraft,
-                                noAdsDraft,
-                                kingPassDraft,
+                                abs(coinsDraft.toIntOrNull() ?: 0),
+                                abs(diamondsDraft.toIntOrNull() ?: 0),
+                                abs(depositDraft.toDoubleOrNull() ?: 0.0),
+                                abs(winningsDraft.toDoubleOrNull() ?: 0.0),
+                                abs(bonusDraft.toDoubleOrNull() ?: 0.0),
+                                if (!kycDraft.equals(player.kycStatus, true)) kycDraft else null,
+                                if (noAdsDraft != player.noAds) noAdsDraft else null,
+                                if (kingPassDraft != player.kingPassActive) kingPassDraft else null,
                                 reasonDraft.trim().ifBlank { "Admin Credit" }
                             )
                         },
@@ -1522,14 +1588,14 @@ private fun UserWalletEditDialog(
                             .clickable {
                                 onSubmit(
                                     "DELTA",
-                                    -(coinsDraft.toIntOrNull() ?: 0),
-                                    -(diamondsDraft.toIntOrNull() ?: 0),
-                                    -(depositDraft.toDoubleOrNull() ?: 0.0),
-                                    -(winningsDraft.toDoubleOrNull() ?: 0.0),
-                                    -(bonusDraft.toDoubleOrNull() ?: 0.0),
-                                    kycDraft,
-                                    noAdsDraft,
-                                    kingPassDraft,
+                                    -abs(coinsDraft.toIntOrNull() ?: 0),
+                                    -abs(diamondsDraft.toIntOrNull() ?: 0),
+                                    -abs(depositDraft.toDoubleOrNull() ?: 0.0),
+                                    -abs(winningsDraft.toDoubleOrNull() ?: 0.0),
+                                    -abs(bonusDraft.toDoubleOrNull() ?: 0.0),
+                                    if (!kycDraft.equals(player.kycStatus, true)) kycDraft else null,
+                                    if (noAdsDraft != player.noAds) noAdsDraft else null,
+                                    if (kingPassDraft != player.kingPassActive) kingPassDraft else null,
                                     reasonDraft.trim().ifBlank { "Admin Deduction" }
                                 )
                             },

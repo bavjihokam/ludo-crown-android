@@ -11,8 +11,8 @@ android {
         applicationId = "com.ludocrown.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "7.2.0"
+        versionCode = 17
+        versionName = "7.3.0"
     }
 
     buildTypes {

@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -13,7 +14,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ludocrown.app.data.AdminLiveConfig
 import com.ludocrown.app.data.PlayerProfile
 import com.ludocrown.app.data.WeeklyLeaderboardEntry
 import com.ludocrown.app.network.CloudDatabaseApi
@@ -92,28 +93,44 @@ object StoreCatalog {
 }
 
 /**
- * Exact Ludo King "Deals & Offers" 3x3 Store Shelf (`15_online.png`) + Play Billing Sandbox Checkout Sheet!
- * NOTE: Uses Google Play Billing Sandbox Simulation (₹0 real money charged during testing;
- * ready to wire `BillingClient` SKU IDs on Play Console release).
+ * Deals & Offers 3x3 Store Shelf (NO 1-Tap Free Test Buy exploit — real Play Billing / UPI / Promo Code flow!)
  */
 @Composable
 fun DealsAndStoreModal(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig = AdminLiveConfig(),
     initialFocusSku: StoreSkuItem? = null,
-    onPurchaseCompleted: (StoreSkuItem) -> Unit,
-    onRedeemPromoCode: (String) -> String,
+    @Suppress("UNUSED_PARAMETER") onPurchaseCompleted: (StoreSkuItem) -> Unit = {},
+    onRedeemPromoCodeAsync: (String, (String) -> Unit) -> Unit,
     onWatchRewardedAdForCoins: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var pendingCheckout by remember { mutableStateOf(initialFocusSku) }
+    val context = LocalContext.current
+    var selectedPack by remember { mutableStateOf(initialFocusSku) }
     var promoDraft by remember { mutableStateOf("") }
     var promoStatus by remember { mutableStateOf("") }
+    var promoBusy by remember { mutableStateOf(false) }
+
+    val dynamicPacks = remember(adminConfig.starterPackInr, adminConfig.crownPassInr, adminConfig.noAdsInr, adminConfig.flashSale50Active) {
+        StoreCatalog.allPacks.mapNotNull { item ->
+            when (item.skuId) {
+                "sku_starter_25" -> item.copy(
+                    title = "₹${adminConfig.starterPackInr} STARTER PACK",
+                    priceInr = "₹${adminConfig.starterPackInr}"
+                )
+                "sku_crown_pass_199" -> item.copy(priceInr = "₹${adminConfig.crownPassInr}")
+                "sku_no_ads_99" -> item.copy(priceInr = "₹${adminConfig.noAdsInr}")
+                "sku_mega_50off" -> if (adminConfig.flashSale50Active) item else null
+                else -> item
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.80f))
-            .clickable(enabled = false) {}
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
     ) {
         Column(
             modifier = Modifier
@@ -143,21 +160,20 @@ fun DealsAndStoreModal(
                 }
                 Spacer(Modifier.height(8.dp))
 
-                // 3x3 Shelf Grid matching Ludo King's Deals & Offers (`15_online.png`)
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(StoreCatalog.allPacks) { item ->
+                    items(dynamicPacks) { item ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Brush.verticalGradient(listOf(Color(0xFF2563EB), Color(0xFF0A1D4D))))
                                 .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(12.dp))
-                                .clickable { pendingCheckout = item }
+                                .clickable { selectedPack = item }
                                 .padding(6.dp)
                         ) {
                             if (item.badge.isNotEmpty()) {
@@ -200,24 +216,34 @@ fun DealsAndStoreModal(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = promoDraft,
-                        onValueChange = { promoDraft = it.uppercase().take(14) },
+                        onValueChange = { promoDraft = it.filter { c -> c.isLetterOrDigit() }.uppercase().take(16) },
                         placeholder = { Text("Promo Code (e.g. KING5000)", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    RoyalGreenPillButton("APPLY", {
-                        if (promoDraft.isNotBlank()) {
-                            promoStatus = onRedeemPromoCode(promoDraft)
-                            promoDraft = ""
+                    RoyalGreenPillButton(
+                        text = if (promoBusy) "..." else "APPLY",
+                        enabled = !promoBusy,
+                        onClick = {
+                            if (promoDraft.isNotBlank() && !promoBusy) {
+                                promoBusy = true
+                                promoStatus = "Verifying code..."
+                                val code = promoDraft.trim()
+                                onRedeemPromoCodeAsync(code) { res ->
+                                    promoBusy = false
+                                    promoStatus = res
+                                    if (res.startsWith("🎉")) promoDraft = ""
+                                }
+                            }
                         }
-                    })
+                    )
                 }
                 if (promoStatus.isNotEmpty()) {
                     Text(promoStatus, color = LudoPalette.GoldText, fontSize = 11.sp, fontWeight = FontWeight.Black)
                 }
                 Spacer(Modifier.height(6.dp))
                 RoyalBluePillButton(
-                    text = "🎬 WATCH FREE AD (+1,000 🪙)",
+                    text = if (adminConfig.rewardedAdsEnabled) "🎬 WATCH FREE AD (+${formatCoins(adminConfig.rewardedAdCoinPayout)} 🪙)" else "🎁 CLAIM FREE COINS (+${formatCoins(adminConfig.rewardedAdCoinPayout)} 🪙)",
                     onClick = {
                         onDismiss()
                         onWatchRewardedAdForCoins()
@@ -227,13 +253,14 @@ fun DealsAndStoreModal(
             }
         }
 
-        // Google Play Billing Sandbox Checkout Confirmation Sheet (₹0 Real Money Charged!)
-        if (pendingCheckout != null) {
-            val item = pendingCheckout!!
+        // Verified Pack Purchase Info Sheet (1-TAP TEST BUY completely removed!)
+        if (selectedPack != null) {
+            val item = selectedPack!!
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.72f)),
+                    .background(Color.Black.copy(alpha = 0.74f))
+                    .clickable { selectedPack = null },
                 contentAlignment = Alignment.BottomCenter
             ) {
                 Column(
@@ -243,31 +270,41 @@ fun DealsAndStoreModal(
                         .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                         .background(Color(0xFF0F172A))
                         .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("Google Play • Billing Test Card", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("🛒 VERIFIED PACK CHECKOUT", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
                     Text("${item.emoji} ${item.title}", color = LudoPalette.GoldText, fontSize = 18.sp, fontWeight = FontWeight.Black)
                     Text(item.subtitle, color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
+                    Spacer(Modifier.height(10.dp))
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFF1E293B))
                             .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("SKU: ${item.skuId}", color = Color(0xFF93C5FD), fontSize = 11.sp)
-                        Text("${item.priceInr} (Sandbox ₹0)", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 13.sp)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Pack Price", color = Color(0xFF93C5FD), fontSize = 12.sp)
+                            Text(item.priceInr, color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 14.sp)
+                        }
+                        Text(
+                            "Pay ${item.priceInr} to Official UPI (${adminConfig.adminUpiId}) and share your User Code (${profile.userCode.ifBlank { profile.name }}) via Support or Admin Panel for verified instant activation.",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        RoyalBluePillButton("Cancel", { pendingCheckout = null }, modifier = Modifier.weight(1f))
-                        RoyalGreenPillButton("1-TAP TEST BUY", {
-                            onPurchaseCompleted(item)
-                            pendingCheckout = null
+                        RoyalBluePillButton("Close", { selectedPack = null }, modifier = Modifier.weight(1f))
+                        RoyalGreenPillButton("📋 COPY UPI ID", {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("UPI ID", adminConfig.adminUpiId))
+                            promoStatus = "📋 Copied Official UPI: ${adminConfig.adminUpiId}"
+                            selectedPack = null
                         }, modifier = Modifier.weight(1.3f))
                     }
                 }
@@ -287,7 +324,7 @@ fun LeaderboardModal(
     onDismiss: () -> Unit
 ) {
     val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
-    var scopeTab by remember { mutableIntStateOf(2) } // Default to Weekly Cash Prizes!
+    var scopeTab by remember { mutableIntStateOf(2) }
     var weeklyEntries by remember { mutableStateOf<List<WeeklyLeaderboardEntry>>(emptyList()) }
     var myVipTier by remember { mutableStateOf(profile.vipTier) }
     var myCashbackPct by remember { mutableIntStateOf(profile.vipCashbackPct) }
@@ -327,9 +364,10 @@ fun LeaderboardModal(
                 RankRow("Meera_Queen", "🇮🇳", "👸", 19, 44000)
             )
         }
-        val liveRows = liveCloudEntries.map { RankRow(it.name, "🌐", it.avatar, it.wins, it.coins, isMe = it.name == profile.name) }
-        val combined = (base + liveRows + RankRow(profile.name, "🇮🇳", "👑", profile.gamesWon, profile.coins, isMe = true))
-            .distinctBy { it.name }
+        val meRow = RankRow(profile.name, "🇮🇳", "👑", profile.gamesWon, profile.coins, isMe = true)
+        val liveRows = liveCloudEntries.map { RankRow(it.name, "🌐", it.avatar, it.wins, it.coins, isMe = it.name.equals(profile.name, true)) }
+        // Place current player FIRST before distinctBy so local live stats are NEVER shadowed by a stale entry
+        val combined = (listOf(meRow) + liveRows + base).distinctBy { it.name.lowercase() }
         combined.sortedByDescending { it.wins * 1000 + it.coins / 100 }
     }
 
@@ -337,7 +375,7 @@ fun LeaderboardModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.78f))
-            .clickable(enabled = false) {},
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
@@ -464,7 +502,7 @@ fun LeaderboardModal(
 }
 
 /**
- * Cloud Account Login + Sync Code Backup/Restore Modal (Never lose Coins/Level/Inventory!).
+ * Cloud Account Login + Register + Forgot Password + Change Password + Prefs Sync Modal!
  */
 @Composable
 fun CloudAccountModal(
@@ -473,13 +511,13 @@ fun CloudAccountModal(
     dbApi: CloudDatabaseApi,
     exportSyncCode: () -> String,
     onImportSyncCode: (String) -> Boolean,
-    onAuthSuccess: (org.json.JSONObject, String, String) -> Unit,
+    onAuthSuccess: (org.json.JSONObject, String, String, List<String>) -> Unit,
     onTokenRotated: (String) -> Unit,
     onLogoutSwitchAccount: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var isRegister by remember { mutableStateOf(profile.linkedEmail.isBlank()) }
+    var authTab by remember { mutableIntStateOf(if (profile.linkedEmail.isBlank()) 1 else 0) } // 0=LOGIN, 1=REGISTER, 2=FORGOT
     var identifier by remember { mutableStateOf(profile.linkedEmail) }
     var password by remember { mutableStateOf("") }
     var securityAnswer by remember { mutableStateOf("") }
@@ -493,7 +531,8 @@ fun CloudAccountModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f)),
+            .background(Color.Black.copy(alpha = 0.78f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
@@ -517,34 +556,36 @@ fun CloudAccountModal(
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(false to "🔑 LOGIN", true to "✨ REGISTER / LINK").forEach { (reg, lbl) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(0 to "🔑 LOGIN", 1 to "✨ REGISTER", 2 to "🔓 FORGOT").forEach { (idx, lbl) ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isRegister == reg) LudoPalette.CardGoldMid else Color(0xFF0A1D4D))
+                                .background(if (authTab == idx) LudoPalette.CardGoldMid else Color(0xFF0A1D4D))
                                 .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
-                                .clickable { isRegister = reg; msg = "" }
+                                .clickable { authTab = idx; msg = "" }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
-                        ) { Text(lbl, color = if (isRegister == reg) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                        ) { Text(lbl, color = if (authTab == idx) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (isRegister) {
+                if (authTab == 1) {
                     OutlinedTextField(
                         value = displayName,
-                        onValueChange = { displayName = it },
+                        onValueChange = { displayName = it.take(18) },
                         label = { Text("Display Name (e.g. Suresh)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(6.dp))
+                }
+                if (authTab == 1 || authTab == 2) {
                     OutlinedTextField(
                         value = securityAnswer,
                         onValueChange = { securityAnswer = it },
-                        label = { Text("Recovery Word (for Forgot Password)") },
+                        label = { Text(if (authTab == 1) "Recovery Word (for Forgot Password)" else "Your Recovery Word") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -561,32 +602,45 @@ fun CloudAccountModal(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Password / 4+ Digit PIN") },
+                    label = { Text(if (authTab == 2) "New Password / PIN (4+ chars)" else "Password / 4+ Digit PIN") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(10.dp))
                 RoyalGreenPillButton(
-                    text = if (busy) "⏳ CONNECTING..." else if (isRegister) "✨ CREATE & LINK ACCOUNT" else "🔑 LOGIN & RESTORE WALLET",
+                    text = when {
+                        busy -> "⏳ CONNECTING..."
+                        authTab == 1 -> "✨ CREATE & LINK ACCOUNT"
+                        authTab == 2 -> "🔓 RESET PASSWORD & LOGIN"
+                        else -> "🔑 LOGIN & RESTORE WALLET"
+                    },
                     onClick = {
                         if (busy) return@RoyalGreenPillButton
                         busy = true
                         msg = ""
-                        dbApi.authAccount(
-                            action = if (isRegister) "REGISTER" else "LOGIN",
-                            identifier = identifier.trim(),
-                            password = password.trim(),
-                            name = displayName.trim(),
-                            deviceId = deviceId,
-                            oldPlayerId = profile.linkedEmail.ifBlank { profile.name },
-                            profile = profile,
-                            securityAnswer = securityAnswer.trim()
-                        ) { ok, respMsg, tok, plObj ->
-                            busy = false
-                            msg = respMsg
-                            if (ok && plObj != null) {
-                                onAuthSuccess(plObj, tok, respMsg)
+                        if (authTab == 2) {
+                            dbApi.forgotPasswordMongo(identifier.trim(), securityAnswer.trim(), password.trim()) { ok, respMsg, tok, plObj, gids ->
+                                busy = false
+                                msg = respMsg
+                                if (ok && plObj != null) onAuthSuccess(plObj, tok, respMsg, gids)
+                            }
+                        } else {
+                            // Only pass oldPlayerId if currently in Guest mode!
+                            val guestOldId = if (profile.linkedEmail.isBlank()) profile.name else ""
+                            dbApi.authAccount(
+                                action = if (authTab == 1) "REGISTER" else "LOGIN",
+                                identifier = identifier.trim(),
+                                password = password.trim(),
+                                name = displayName.trim(),
+                                deviceId = deviceId,
+                                oldPlayerId = guestOldId,
+                                profile = profile,
+                                securityAnswer = securityAnswer.trim()
+                            ) { ok, respMsg, tok, plObj, gids ->
+                                busy = false
+                                msg = respMsg
+                                if (ok && plObj != null) onAuthSuccess(plObj, tok, respMsg, gids)
                             }
                         }
                     },
@@ -617,6 +671,14 @@ fun CloudAccountModal(
                     }
                     Spacer(Modifier.height(6.dp))
                     RoyalBluePillButton("🔑 UPDATE PASSWORD", {
+                        if (oldPass.trim().isEmpty()) {
+                            msg = "❌ Enter your current password first"
+                            return@RoyalBluePillButton
+                        }
+                        if (newPass.trim().length < 4) {
+                            msg = "❌ New password must be at least 4 characters"
+                            return@RoyalBluePillButton
+                        }
                         dbApi.changePasswordMongo(profile.linkedEmail, oldPass.trim(), newPass.trim()) { ok, rMsg, newTok ->
                             msg = rMsg
                             if (ok) {
@@ -649,12 +711,12 @@ fun CloudAccountModal(
 
                 Spacer(Modifier.height(12.dp))
                 RoyalBluePillButton(
-                    text = "📋 COPY BACKUP SYNC CODE",
+                    text = "📋 COPY PREFS & THEME BACKUP CODE",
                     onClick = {
                         val code = exportSyncCode()
                         val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cb.setPrimaryClip(ClipData.newPlainText("LudoCrownSync", code))
-                        msg = "✅ Sync Code copied!"
+                        msg = "✅ Preferences Backup Code copied! (Login restores Wallet & Cash)"
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -662,16 +724,16 @@ fun CloudAccountModal(
                 OutlinedTextField(
                     value = importCode,
                     onValueChange = { importCode = it },
-                    label = { Text("Or Paste Sync Code to Restore") },
+                    label = { Text("Paste Preferences Backup Code") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(6.dp))
                 RoyalBluePillButton(
-                    text = "🔄 RESTORE FROM CODE",
+                    text = "🔄 RESTORE PREFERENCES",
                     onClick = {
                         val ok = onImportSyncCode(importCode.trim())
-                        msg = if (ok) "✅ Progress Restored!" else "❌ Invalid Sync Code"
+                        msg = if (ok) "✅ Preferences & Equipped Theme Restored!" else "❌ Invalid Backup Code"
                     },
                     modifier = Modifier.fillMaxWidth()
                 )

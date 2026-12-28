@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,16 +53,17 @@ fun ModeSetupOverlay(
     onShowHistoryClick: () -> Unit,
     onRemoveAdsClick: () -> Unit,
     onRequestRewardedAdBoost: (onEarned: () -> Unit) -> Unit,
+    onEquipToken: (String) -> Unit = {},
     onStartMatch: (GameLaunchConfig) -> Unit
 ) {
     if (activeModal == ActiveSetupModal.NONE) return
-    val adsDisabled = profile.noAds || profile.kingPassActive
+    val adsDisabled = profile.noAds || profile.kingPassActive || !adminConfig.bannerAdsEnabled
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.74f))
-            .clickable(enabled = false) {}
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
     ) {
         Column(
             modifier = Modifier
@@ -71,7 +73,7 @@ fun ModeSetupOverlay(
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Ad Banner (hidden when No Ads / Crown Pass active)
+            // Top Ad Banner (hidden when No Ads / Crown Pass / Admin bannerAdsEnabled=false)
             LudoAdBannerStrip(
                 adsDisabled = adsDisabled,
                 onRemoveAdsClick = onRemoveAdsClick,
@@ -86,8 +88,8 @@ fun ModeSetupOverlay(
                     ActiveSetupModal.ONLINE -> OnlineSetupFlow(profile, adminConfig, cloudManager, dbApi, onStartMatch)
                     ActiveSetupModal.TEAM_UP -> TeamUpSetupFlow(profile, adminConfig, cloudManager, dbApi, onStartMatch)
                     ActiveSetupModal.FRIENDS -> FriendsSetupFlow(profile, adminConfig, lanManager, cloudManager, dbApi, onShowHistoryClick, onStartMatch)
-                    ActiveSetupModal.COMPUTER -> ComputerSetupFlow(profile, onSelectThemeClick, onRequestRewardedAdBoost, onStartMatch)
-                    ActiveSetupModal.PASS_N_PLAY -> PassNPlaySetupFlow(profile, onSelectThemeClick, onStartMatch)
+                    ActiveSetupModal.COMPUTER -> ComputerSetupFlow(profile, onSelectThemeClick, onRequestRewardedAdBoost, onEquipToken, onStartMatch)
+                    ActiveSetupModal.PASS_N_PLAY -> PassNPlaySetupFlow(profile, adminConfig, onSelectThemeClick, onEquipToken, onStartMatch)
                     ActiveSetupModal.NONE -> {}
                 }
             }
@@ -145,23 +147,41 @@ private fun OnlineSetupFlow(
     var mySeatIndex by remember { mutableIntStateOf(0) }
     var waitSeconds by remember { mutableIntStateOf(0) }
     var statusErr by remember { mutableStateOf("") }
+    var joiningBusy by remember { mutableStateOf(false) }
+    var launchedRoomCode by remember { mutableStateOf("") }
+
+    fun launchOnlineOnce(room: ActiveRoomInfo, seatIdx: Int) {
+        if (launchedRoomCode == room.roomCode) return
+        launchedRoomCode = room.roomCode
+        activeRoom = null
+        onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+    }
 
     LaunchedEffect(Unit) { cloudManager.ensureConnected() }
 
     // Real Waiting Room Poller (Polls MongoDB every 2s + MQTT live room events!)
     if (activeRoom != null) {
         val room = activeRoom!!
+        var leftExplicitly by remember(room.roomCode) { mutableStateOf(false) }
+        DisposableEffect(room.roomCode) {
+            onDispose {
+                if (launchedRoomCode != room.roomCode) {
+                    cloudManager.leaveRoomChannel(room.roomCode)
+                    if (!leftExplicitly) dbApi.leaveRoom(room.roomCode, playerId)
+                }
+            }
+        }
         LaunchedEffect(room.roomCode) {
             cloudManager.joinRoomChannel(room.roomCode, profile.name)
             waitSeconds = 0
-            while (activeRoom != null) {
+            while (activeRoom != null && launchedRoomCode != room.roomCode) {
                 delay(2000)
                 waitSeconds += 2
                 dbApi.pollRoomByCode(room.roomCode) { updated ->
-                    if (updated != null) {
+                    if (updated != null && launchedRoomCode != updated.roomCode) {
                         activeRoom = updated
                         if (updated.status == "PLAYING" && updated.players.size >= 2) {
-                            onStartMatch(updated.toGameLaunchConfig(playerId, mySeatIndex))
+                            launchOnlineOnce(updated, mySeatIndex)
                         }
                     }
                 }
@@ -206,10 +226,15 @@ private fun OnlineSetupFlow(
                 RoyalBluePillButton(
                     text = "🤖 Start with AI Bot (Admin Enabled)",
                     onClick = {
+                        val reqEntry = stakes[stakeIdx]
+                        if (reqEntry > profile.coins) {
+                            statusErr = "Need ${formatCoins(reqEntry)} 🪙 to start this table!"
+                            return@RoyalBluePillButton
+                        }
+                        leftExplicitly = true
                         dbApi.leaveRoom(room.roomCode, playerId)
                         val allColors = listOf(LudoColor.BLUE, LudoColor.RED, LudoColor.GREEN, LudoColor.YELLOW)
                         val ordered = listOf(selectedColor) + allColors.filter { it != selectedColor }
-                        val entry = stakes[stakeIdx].coerceAtMost(profile.coins)
                         val seats = (0 until playerCount).map { idx ->
                             PlayerSeatConfig(ordered[idx], if (idx == 0) profile.name else "AI Bot $idx", isBot = idx != 0)
                         }
@@ -219,8 +244,8 @@ private fun OnlineSetupFlow(
                                 matchType = MatchType.ONLINE,
                                 variant = variant,
                                 seats = seats,
-                                entryFee = entry,
-                                prizePool = entry * playerCount,
+                                entryFee = reqEntry,
+                                prizePool = reqEntry * playerCount,
                                 twoWinnersSplit = playerCount == 4 && twoWinnersSplit,
                                 mySeatIndex = 0,
                                 isRemoteMultiplayer = false
@@ -237,6 +262,7 @@ private fun OnlineSetupFlow(
                 fontWeight = FontWeight.Black,
                 fontSize = 12.sp,
                 modifier = Modifier.clickable {
+                    leftExplicitly = true
                     dbApi.leaveRoom(room.roomCode, playerId)
                     activeRoom = null
                 }
@@ -322,31 +348,43 @@ private fun OnlineSetupFlow(
             )
 
             Spacer(Modifier.height(14.dp))
-            RoyalBluePillButton("🔍 Find Real Opponent", {
-                val entry = stakes[stakeIdx].coerceAtMost(profile.coins)
-                dbApi.matchmakeRoom(
-                    mode = "ONLINE",
-                    variant = variant.name,
-                    maxPlayers = playerCount,
-                    playerId = playerId,
-                    playerName = profile.name,
-                    preferredColor = selectedColor.name,
-                    entryFee = entry,
-                    prizePool = entry * playerCount,
-                    twoWinnersSplit = playerCount == 4 && twoWinnersSplit
-                ) { ok, room, seatIdx, err ->
-                    if (ok && room != null) {
-                        mySeatIndex = seatIdx
-                        if (room.status == "PLAYING" && room.players.size >= 2) {
-                            onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
-                        } else {
-                            activeRoom = room
-                        }
-                    } else {
-                        statusErr = err
+            RoyalBluePillButton(
+                text = if (joiningBusy) "⏳ Matching..." else "🔍 Find Real Opponent",
+                enabled = !joiningBusy,
+                onClick = {
+                    val reqEntry = stakes[stakeIdx]
+                    if (reqEntry > profile.coins) {
+                        statusErr = "Need ${formatCoins(reqEntry)} 🪙 to join this table! Lower stake or earn free coins."
+                        return@RoyalBluePillButton
                     }
-                }
-            }, modifier = Modifier.fillMaxWidth(0.82f))
+                    statusErr = ""
+                    joiningBusy = true
+                    dbApi.matchmakeRoom(
+                        mode = "ONLINE",
+                        variant = variant.name,
+                        maxPlayers = playerCount,
+                        playerId = playerId,
+                        playerName = profile.name,
+                        preferredColor = selectedColor.name,
+                        entryFee = reqEntry,
+                        prizePool = reqEntry * playerCount,
+                        twoWinnersSplit = playerCount == 4 && twoWinnersSplit
+                    ) { ok, room, seatIdx, err ->
+                        joiningBusy = false
+                        if (ok && room != null) {
+                            mySeatIndex = seatIdx
+                            if (room.status == "PLAYING" && room.players.size >= 2) {
+                                launchOnlineOnce(room, seatIdx)
+                            } else {
+                                activeRoom = room
+                            }
+                        } else {
+                            statusErr = err.ifBlank { "Unable to join queue" }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(0.82f)
+            )
         }
     }
 }
@@ -365,18 +403,37 @@ private fun TeamUpSetupFlow(
     var variant by remember { mutableStateOf(LudoRuleVariant.CLASSIC) }
     var activeRoom by remember { mutableStateOf<ActiveRoomInfo?>(null) }
     var mySeatIndex by remember { mutableIntStateOf(0) }
+    var statusErr by remember { mutableStateOf("") }
+    var joiningBusy by remember { mutableStateOf(false) }
+    var launchedRoomCode by remember { mutableStateOf("") }
+
+    fun launchTeamOnce(room: ActiveRoomInfo, seatIdx: Int) {
+        if (launchedRoomCode == room.roomCode) return
+        launchedRoomCode = room.roomCode
+        activeRoom = null
+        onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+    }
 
     if (activeRoom != null) {
         val room = activeRoom!!
+        var leftExplicitly by remember(room.roomCode) { mutableStateOf(false) }
+        DisposableEffect(room.roomCode) {
+            onDispose {
+                if (launchedRoomCode != room.roomCode) {
+                    cloudManager.leaveRoomChannel(room.roomCode)
+                    if (!leftExplicitly) dbApi.leaveRoom(room.roomCode, playerId)
+                }
+            }
+        }
         LaunchedEffect(room.roomCode) {
             cloudManager.joinRoomChannel(room.roomCode, profile.name)
-            while (activeRoom != null) {
+            while (activeRoom != null && launchedRoomCode != room.roomCode) {
                 delay(2000)
                 dbApi.pollRoomByCode(room.roomCode) { updated ->
-                    if (updated != null) {
+                    if (updated != null && launchedRoomCode != updated.roomCode) {
                         activeRoom = updated
                         if (updated.status == "PLAYING" && updated.players.size >= 4) {
-                            onStartMatch(updated.toGameLaunchConfig(playerId, mySeatIndex))
+                            launchTeamOnce(updated, mySeatIndex)
                         }
                     }
                 }
@@ -398,6 +455,7 @@ private fun TeamUpSetupFlow(
             )
             Spacer(Modifier.height(10.dp))
             RoyalBluePillButton("✖ Cancel Lobby", {
+                leftExplicitly = true
                 dbApi.leaveRoom(room.roomCode, playerId)
                 activeRoom = null
             }, modifier = Modifier.fillMaxWidth(0.7f))
@@ -406,6 +464,10 @@ private fun TeamUpSetupFlow(
     }
 
     RoyalModalPanel(title = "TEAM UP (2 vs 2 REAL)") {
+        if (statusErr.isNotBlank()) {
+            Text(statusErr, color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+        }
         Text(
             "Team A (Blue + Green) vs Team B (Red + Yellow).\nReal 4-player online squad match — zero fake bots!",
             color = Color(0xFFBFDBFE),
@@ -428,9 +490,16 @@ private fun TeamUpSetupFlow(
         )
         Spacer(Modifier.height(16.dp))
         RoyalBluePillButton(
-            text = "🔍 Find Real 2v2 Match",
+            text = if (joiningBusy) "⏳ Matching..." else "🔍 Find Real 2v2 Match",
+            enabled = !joiningBusy,
             onClick = {
-                val entry = stakes[stakeIdx].coerceAtMost(profile.coins)
+                val reqEntry = stakes[stakeIdx]
+                if (reqEntry > profile.coins) {
+                    statusErr = "Need ${formatCoins(reqEntry)} 🪙 to enter this 2v2 match!"
+                    return@RoyalBluePillButton
+                }
+                statusErr = ""
+                joiningBusy = true
                 dbApi.matchmakeRoom(
                     mode = "TEAM_UP",
                     variant = variant.name,
@@ -439,13 +508,16 @@ private fun TeamUpSetupFlow(
                     playerName = profile.name,
                     preferredColor = "BLUE",
                     isTeamUp = true,
-                    entryFee = entry,
-                    prizePool = entry * 4
-                ) { ok, room, seatIdx, _ ->
+                    entryFee = reqEntry,
+                    prizePool = reqEntry * 4
+                ) { ok, room, seatIdx, err ->
+                    joiningBusy = false
                     if (ok && room != null) {
                         mySeatIndex = seatIdx
-                        if (room.status == "PLAYING") onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+                        if (room.status == "PLAYING" && room.players.size >= 4) launchTeamOnce(room, seatIdx)
                         else activeRoom = room
+                    } else {
+                        statusErr = err.ifBlank { "Unable to join 2v2 queue" }
                     }
                 }
             },
@@ -482,12 +554,36 @@ private fun FriendsSetupFlow(
     var mySeatIndex by remember { mutableIntStateOf(0) }
     var joinCodeInput by remember { mutableStateOf("") }
     var joinFeedback by remember { mutableStateOf("") }
+    var actionBusy by remember { mutableStateOf(false) }
+    var launchedRoomCode by remember { mutableStateOf("") }
 
+    fun launchFriendsOnce(room: ActiveRoomInfo, seatIdx: Int) {
+        if (launchedRoomCode == room.roomCode) return
+        launchedRoomCode = room.roomCode
+        activeRoom = null
+        actionBusy = false
+        onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+    }
+
+    LaunchedEffect(adminConfig.feature5p6pBoards) {
+        if (!adminConfig.feature5p6pBoards && modeIdx >= 2) modeIdx = 0
+    }
     LaunchedEffect(Unit) { cloudManager.ensureConnected() }
 
     // Live Lobby Polling + MQTT START Listener when inside a Real Private Room!
     if (activeRoom != null) {
         val room = activeRoom!!
+        var leftExplicitly by remember(room.roomCode) { mutableStateOf(false) }
+        DisposableEffect(room.roomCode) {
+            onDispose {
+                cloudManager.onRoomEvent = null
+                if (launchedRoomCode != room.roomCode) {
+                    lanManager.stopAll()
+                    cloudManager.leaveRoomChannel(room.roomCode)
+                    if (!leftExplicitly) dbApi.leaveRoom(room.roomCode, playerId)
+                }
+            }
+        }
         LaunchedEffect(room.roomCode) {
             cloudManager.joinRoomChannel(room.roomCode, profile.name)
             cloudManager.onRoomEvent = { _, payload ->
@@ -495,18 +591,18 @@ private fun FriendsSetupFlow(
                     dbApi.pollRoomByCode(room.roomCode) { latest ->
                         val target = latest ?: activeRoom
                         if (target != null && target.players.size >= 2) {
-                            onStartMatch(target.toGameLaunchConfig(playerId, mySeatIndex))
+                            launchFriendsOnce(target, mySeatIndex)
                         }
                     }
                 }
             }
-            while (activeRoom != null) {
+            while (activeRoom != null && launchedRoomCode != room.roomCode) {
                 delay(2000)
                 dbApi.pollRoomByCode(room.roomCode) { updated ->
-                    if (updated != null) {
+                    if (updated != null && launchedRoomCode != updated.roomCode) {
                         activeRoom = updated
                         if (updated.status == "PLAYING" && updated.players.size >= 2) {
-                            onStartMatch(updated.toGameLaunchConfig(playerId, mySeatIndex))
+                            launchFriendsOnce(updated, mySeatIndex)
                         }
                     }
                 }
@@ -533,6 +629,10 @@ private fun FriendsSetupFlow(
                 Spacer(Modifier.height(6.dp))
                 Text("⏳ Waiting for at least 1 real friend to join...", color = LudoPalette.GoldText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
+            if (joinFeedback.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(joinFeedback, color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            }
             Spacer(Modifier.height(10.dp))
             RoyalGreenPillButton(
                 text = "📲 SHARE CODE ON WHATSAPP",
@@ -551,15 +651,18 @@ private fun FriendsSetupFlow(
             Spacer(Modifier.height(8.dp))
             if (isHost) {
                 RoyalBluePillButton(
-                    text = if (canHostStart) "🚀 START REAL MATCH (${room.players.size}P)" else "⏳ WAITING FOR FRIEND...",
-                    enabled = canHostStart,
+                    text = if (actionBusy) "⏳ STARTING..." else if (canHostStart) "🚀 START REAL MATCH (${room.players.size}P)" else "⏳ WAITING FOR FRIEND...",
+                    enabled = canHostStart && !actionBusy,
                     onClick = {
-                        dbApi.startPrivateRoom(room.roomCode) { ok, started, err ->
+                        actionBusy = true
+                        joinFeedback = ""
+                        dbApi.startPrivateRoom(room.roomCode, playerId) { ok, started, err ->
+                            actionBusy = false
                             if (ok && started != null) {
                                 cloudManager.sendRoomAction(room.roomCode, "ROOM_START", "GO")
-                                onStartMatch(started.toGameLaunchConfig(playerId, mySeatIndex))
+                                launchFriendsOnce(started, mySeatIndex)
                             } else {
-                                joinFeedback = err
+                                joinFeedback = err.ifBlank { "Unable to start room" }
                             }
                         }
                     },
@@ -575,6 +678,9 @@ private fun FriendsSetupFlow(
                 fontWeight = FontWeight.Black,
                 fontSize = 12.sp,
                 modifier = Modifier.clickable {
+                    leftExplicitly = true
+                    lanManager.stopAll()
+                    cloudManager.leaveRoomChannel(room.roomCode)
                     dbApi.leaveRoom(room.roomCode, playerId)
                     activeRoom = null
                 }
@@ -609,13 +715,16 @@ private fun FriendsSetupFlow(
         Spacer(Modifier.height(8.dp))
 
         RoyalModalPanel(title = "SELECT PLAYERS") {
+            val modeOptions = buildList {
+                add(Triple(0, "2P/3P/4P", "⊞"))
+                add(Triple(1, "Team Up", "⚔️"))
+                if (adminConfig.feature5p6pBoards) {
+                    add(Triple(2, "5P", "⬠"))
+                    add(Triple(3, "6P", "⬡"))
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    Triple(0, "2P/3P/4P", "⊞"),
-                    Triple(1, "Team Up", "⚔️"),
-                    Triple(2, "5P", "⬠"),
-                    Triple(3, "6P", "⬡")
-                ).forEach { (idx, label, icon) ->
+                modeOptions.forEach { (idx, label, icon) ->
                     val sel = modeIdx == idx
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -693,10 +802,22 @@ private fun FriendsSetupFlow(
                     onPlus = { if (stakeIdx < stakes.lastIndex) stakeIdx++ }
                 )
 
+                if (joinFeedback.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(joinFeedback, color = Color(0xFFFCA5A5), fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                }
                 Spacer(Modifier.height(12.dp))
                 RoyalBluePillButton(
-                    text = "Create Real Room",
+                    text = if (actionBusy) "⏳ Creating..." else "Create Real Room",
+                    enabled = !actionBusy,
                     onClick = {
+                        val reqEntry = stakes[stakeIdx]
+                        if (reqEntry > profile.coins) {
+                            joinFeedback = "Need ${formatCoins(reqEntry)} 🪙 to create this room! Lower stake or select FREE."
+                            return@RoyalBluePillButton
+                        }
+                        joinFeedback = ""
+                        actionBusy = true
                         val code = lanManager.generateRoomCode()
                         val shape = when (modeIdx) { 2 -> "FIVE_PLAYER"; 3 -> "SIX_PLAYER"; else -> "FOUR_PLAYER" }
                         lanManager.hostRoom(code, profile.name)
@@ -707,16 +828,18 @@ private fun FriendsSetupFlow(
                             maxPlayers = maxP,
                             boardShape = shape,
                             isTeamUp = modeIdx == 1,
-                            entryFee = stakes[stakeIdx].coerceAtMost(profile.coins),
-                            prizePool = stakes[stakeIdx] * maxP,
+                            entryFee = reqEntry,
+                            prizePool = reqEntry * maxP,
                             voiceChatEnabled = voiceChat
                         ) { ok, room, err ->
+                            actionBusy = false
                             if (ok && room != null) {
                                 isHost = true
                                 mySeatIndex = 0
                                 activeRoom = room
                             } else {
-                                joinFeedback = err
+                                lanManager.stopAll()
+                                joinFeedback = err.ifBlank { "Unable to create room" }
                             }
                         }
                     },
@@ -736,21 +859,43 @@ private fun FriendsSetupFlow(
                 }
                 Spacer(Modifier.height(12.dp))
                 RoyalGreenPillButton(
-                    text = "🌐 JOIN REAL ROOM",
+                    text = if (actionBusy) "⏳ JOINING..." else "🌐 JOIN REAL ROOM",
+                    enabled = !actionBusy,
                     onClick = {
                         if (joinCodeInput.length >= 4) {
-                            joinFeedback = "Joining room..."
-                            dbApi.joinPrivateRoom(joinCodeInput, playerId, profile.name) { ok, room, seatIdx, err ->
-                                if (ok && room != null) {
-                                    isHost = false
-                                    mySeatIndex = seatIdx
-                                    if (room.status == "PLAYING") {
-                                        onStartMatch(room.toGameLaunchConfig(playerId, seatIdx))
+                            actionBusy = true
+                            joinFeedback = "Checking room..."
+                            dbApi.pollRoomByCode(joinCodeInput) { polled ->
+                                if (polled == null) {
+                                    actionBusy = false
+                                    joinFeedback = "Room '$joinCodeInput' not found or expired"
+                                    return@pollRoomByCode
+                                }
+                                if (polled.isCashMatch) {
+                                    actionBusy = false
+                                    joinFeedback = "This is a Real Cash room — join it from 💵 CASH ARENA → Private ₹!"
+                                    return@pollRoomByCode
+                                }
+                                if (polled.entryFee > 0 && profile.coins < polled.entryFee) {
+                                    actionBusy = false
+                                    joinFeedback = "Need ${formatCoins(polled.entryFee)} 🪙 to join this room!"
+                                    return@pollRoomByCode
+                                }
+                                joinFeedback = "Joining room..."
+                                dbApi.joinPrivateRoom(joinCodeInput, playerId, profile.name) { ok, room, seatIdx, err ->
+                                    actionBusy = false
+                                    if (ok && room != null) {
+                                        isHost = false
+                                        mySeatIndex = seatIdx
+                                        joinFeedback = ""
+                                        if (room.status == "PLAYING" && room.players.size >= 2) {
+                                            launchFriendsOnce(room, seatIdx)
+                                        } else {
+                                            activeRoom = room
+                                        }
                                     } else {
-                                        activeRoom = room
+                                        joinFeedback = err.ifBlank { "Unable to join room" }
                                     }
-                                } else {
-                                    joinFeedback = err
                                 }
                             }
                         } else {
@@ -769,6 +914,7 @@ private fun ComputerSetupFlow(
     profile: PlayerProfile,
     onSelectThemeClick: () -> Unit,
     onRequestRewardedAdBoost: (onEarned: () -> Unit) -> Unit,
+    onEquipToken: (String) -> Unit,
     onStartMatch: (GameLaunchConfig) -> Unit
 ) {
     var step by remember { mutableIntStateOf(1) }
@@ -803,7 +949,10 @@ private fun ComputerSetupFlow(
             }
             2 -> {
                 RoyalModalPanel(title = AppStrings.tr(profile.language, "select_token_color")) {
-                    TokenCarouselRow(selectedTokenId, profile.ownedItems, selectedColor) { selectedTokenId = it }
+                    TokenCarouselRow(selectedTokenId, profile.ownedItems, selectedColor) {
+                        selectedTokenId = it
+                        onEquipToken(it)
+                    }
                     Spacer(Modifier.height(10.dp))
                     ColorChoiceRow(selectedColor) { selectedColor = it }
                 }
@@ -813,13 +962,13 @@ private fun ComputerSetupFlow(
                     Spacer(Modifier.height(8.dp))
                     RadioPillOption("4 PLAYERS", playerCount == 4, { playerCount = 4 }, Modifier.fillMaxWidth())
                     Spacer(Modifier.height(12.dp))
-                    RoyalBluePillButton(AppStrings.tr(profile.language, "play"), onClick = { step = 3 }, modifier = Modifier.fillMaxWidth(0.6f))
+                    RoyalBluePillButton(AppStrings.tr(profile.language, "play"), onClick = { onEquipToken(selectedTokenId); step = 3 }, modifier = Modifier.fillMaxWidth(0.6f))
                 }
             }
             3 -> {
                 val vipInstant = profile.noAds || profile.kingPassActive
                 RoyalModalPanel(
-                    onClose = { launchComputerMatch(profile, variant, selectedColor, playerCount, false, onStartMatch) }
+                    onClose = { onEquipToken(selectedTokenId); launchComputerMatch(profile, variant, selectedColor, playerCount, false, onStartMatch) }
                 ) {
                     Box(
                         modifier = Modifier
@@ -848,6 +997,7 @@ private fun ComputerSetupFlow(
                     RoyalBluePillButton(
                         text = if (vipInstant) "OKAY (VIP FREE)" else "🎬 OKAY (WATCH AD)",
                         onClick = {
+                            onEquipToken(selectedTokenId)
                             if (vipInstant) {
                                 launchComputerMatch(profile, variant, selectedColor, playerCount, true, onStartMatch)
                             } else {
@@ -865,6 +1015,7 @@ private fun ComputerSetupFlow(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable {
+                            onEquipToken(selectedTokenId)
                             launchComputerMatch(profile, variant, selectedColor, playerCount, false, onStartMatch)
                         }
                     )
@@ -906,7 +1057,9 @@ private fun launchComputerMatch(
 @Composable
 private fun PassNPlaySetupFlow(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig,
     onSelectThemeClick: () -> Unit,
+    onEquipToken: (String) -> Unit,
     onStartMatch: (GameLaunchConfig) -> Unit
 ) {
     var step by remember { mutableIntStateOf(1) }
@@ -915,6 +1068,10 @@ private fun PassNPlaySetupFlow(
     var playerCount by remember { mutableIntStateOf(4) }
     val names = remember { mutableStateListOf(profile.name, "Player 2", "Player 3", "Player 4", "Player 5", "Player 6") }
     val isBotFlags = remember { mutableStateListOf(false, false, false, false, false, false) }
+
+    LaunchedEffect(adminConfig.feature5p6pBoards) {
+        if (!adminConfig.feature5p6pBoards && playerCount > 4) playerCount = 4
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -925,7 +1082,10 @@ private fun PassNPlaySetupFlow(
 
         if (step == 1) {
             RoyalModalPanel(title = "SELECT TOKEN") {
-                TokenCarouselRow(selectedTokenId, profile.ownedItems, LudoColor.BLUE) { selectedTokenId = it }
+                TokenCarouselRow(selectedTokenId, profile.ownedItems, LudoColor.BLUE) {
+                    selectedTokenId = it
+                    onEquipToken(it)
+                }
             }
             Spacer(Modifier.height(10.dp))
             RoyalModalPanel(title = AppStrings.tr(profile.language, "select_game")) {
@@ -935,13 +1095,14 @@ private fun PassNPlaySetupFlow(
                 Spacer(Modifier.height(8.dp))
                 RadioPillOption("QUICK (Fast 2-Token Win)", modeChoice == 2, { modeChoice = 2 }, Modifier.fillMaxWidth(), greenAccent = true)
                 Spacer(Modifier.height(12.dp))
-                RoyalBluePillButton(AppStrings.tr(profile.language, "next"), onClick = { step = 2 }, modifier = Modifier.fillMaxWidth(0.6f))
+                RoyalBluePillButton(AppStrings.tr(profile.language, "next"), onClick = { onEquipToken(selectedTokenId); step = 2 }, modifier = Modifier.fillMaxWidth(0.6f))
             }
         } else {
             RoyalModalPanel(title = "PASS N PLAY PLAYERS") {
                 if (modeChoice != 1) {
+                    val allowedCounts = if (adminConfig.feature5p6pBoards) listOf(2, 3, 4, 5, 6) else listOf(2, 3, 4)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(2, 3, 4, 5, 6).forEach { cnt ->
+                        allowedCounts.forEach { cnt ->
                             val sel = playerCount == cnt
                             Box(
                                 modifier = Modifier
@@ -987,6 +1148,7 @@ private fun PassNPlaySetupFlow(
                 RoyalBluePillButton(
                     text = AppStrings.tr(profile.language, "play"),
                     onClick = {
+                        onEquipToken(selectedTokenId)
                         val shape = when (playerCount) {
                             5 -> BoardShape.FIVE_PLAYER
                             6 -> BoardShape.SIX_PLAYER

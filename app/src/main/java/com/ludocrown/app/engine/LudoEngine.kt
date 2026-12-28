@@ -8,10 +8,10 @@ import kotlin.random.Random
 
 /**
  * Complete Ludo Engine supporting:
- * - Standard 4-Arm 15x15 (2P / 3P / 4P / 2v2 Team Up)
+ * - Standard 4-Arm 15x15 (2P / 3P / 4P / 2v2 Team Up) with Color-Matched Board Arms
  * - 5-Arm Pentagon (5P)
  * - 6-Arm Hexagon (6P)
- * - Classic, Quick, and Rush Mode rules
+ * - Classic, Quick, Rush, Popular, Supreme Score & Turbo Moves rules
  */
 data class TokenState(
     val id: Int,           // 0..3
@@ -97,7 +97,6 @@ object LudoEngine {
      * Arm 1 = RED (Top-Left), start at (1, 6), goes RIGHT
      * Arm 2 = GREEN (Top-Right), start at (8, 1), goes DOWN
      * Arm 3 = YELLOW (Bottom-Right), start at (13, 8), goes LEFT
-     * This matches Ludo King's exact board screenshot (09_spin_wheel.png)!
      */
     val classicOuterCoords: List<Pair<Int, Int>> = listOf(
         // Arm 0 (Blue start at idx 0, Star at idx 8)
@@ -143,13 +142,36 @@ object LudoEngine {
         3 to listOf(11.0f to 11.0f, 13.0f to 11.0f, 11.0f to 13.0f, 13.0f to 13.0f)
     )
 
-    fun createMatch(config: GameLaunchConfig): MatchState {
+    private fun classicArmForColor(color: LudoColor): Int = when (color) {
+        LudoColor.BLUE -> 0
+        LudoColor.RED -> 1
+        LudoColor.GREEN -> 2
+        LudoColor.YELLOW -> 3
+        else -> 0
+    }
+
+    fun createMatch(config: GameLaunchConfig, turboMovesPerPlayer: Int = 24): MatchState {
         val arms = config.boardShape.arms
-        val armAssignments = when {
-            arms == 4 && config.seats.size == 2 -> listOf(0, 2) // Opposite corners (Blue & Green)
-            arms == 4 && config.seats.size == 3 -> listOf(0, 1, 2)
-            arms == 4 -> listOf(0, 1, 2, 3)
-            else -> List(config.seats.size) { it }
+        val safeTurboMoves = turboMovesPerPlayer.coerceIn(6, 60)
+
+        // Map each player's armIndex from their actual chosen color on Classic 4-arm boards
+        // so selecting Red/Green/Yellow spawns tokens in the matching colored home yard & stretch!
+        val armAssignments: List<Int> = if (arms == 4) {
+            val used = mutableSetOf<Int>()
+            config.seats.mapIndexed { idx, seat ->
+                val preferred = classicArmForColor(seat.color)
+                val chosen = if (preferred !in used) {
+                    preferred
+                } else if (config.seats.size == 2 && idx == 1) {
+                    (used.first() + 2) % 4
+                } else {
+                    (0..3).first { it !in used }
+                }
+                used.add(chosen)
+                chosen
+            }
+        } else {
+            List(config.seats.size) { it % arms }
         }
 
         val isSupremeOrTurbo = config.variant == LudoRuleVariant.SUPREME || config.variant == LudoRuleVariant.TURBO
@@ -161,7 +183,7 @@ object LudoEngine {
             val arm = armAssignments[idx]
             val tokens = (0..3).map { tId ->
                 val initProg = when {
-                    isSupremeOrTurbo -> 0 // Supreme / Turbo 24-Moves: ALL 4 tokens open on start square!
+                    isSupremeOrTurbo -> 0 // Supreme / Turbo: ALL 4 tokens open on start square!
                     startOneOut && tId == 0 -> 0
                     else -> -1
                 }
@@ -177,7 +199,7 @@ object LudoEngine {
                 avatarIndex = seat.avatarIndex,
                 frameIndex = seat.frameIndex,
                 tokens = tokens,
-                movesLeft = 24
+                movesLeft = safeTurboMoves
             )
         }
 
@@ -189,15 +211,15 @@ object LudoEngine {
             phase = TurnPhase.WAITING_FOR_ROLL,
             rushSecondsLeft = if (config.variant == LudoRuleVariant.SUPREME) 240 else 180,
             bannerText = when (config.variant) {
-                LudoRuleVariant.TURBO -> "⚡ Turbo 24-Moves! Highest score after 24 moves wins!"
+                LudoRuleVariant.TURBO -> "⚡ Turbo ${safeTurboMoves}-Moves! Highest score wins!"
                 LudoRuleVariant.SUPREME -> "⏱️ Supreme Score! Highest score in 4 min wins!"
-                else -> "${players.first().name}'s Turn"
+                else -> "${players.firstOrNull()?.name ?: "Player"}'s Turn"
             }
         )
     }
 
     fun getMovableTokens(state: MatchState, seatIndex: Int, dice: Int): Pair<Int, List<Int>> {
-        val player = state.players[seatIndex]
+        val player = state.players.getOrNull(seatIndex) ?: return seatIndex to emptyList()
         val ownMoves = findLegalTokenIds(player, dice, state.finishProgress)
         if (ownMoves.isNotEmpty()) return seatIndex to ownMoves
 
@@ -225,7 +247,7 @@ object LudoEngine {
     }
 
     fun applyDiceRoll(state: MatchState, forcedRoll: Int? = null): MatchState {
-        val roll = forcedRoll ?: Random.nextInt(1, 7)
+        val roll = (forcedRoll ?: Random.nextInt(1, 7)).coerceIn(1, 6)
         val curSeat = state.currentTurnSeat
         val isTurbo = state.config.variant == LudoRuleVariant.TURBO
         val updatedPlayers = state.players.map { p ->
@@ -240,11 +262,12 @@ object LudoEngine {
 
         // Rule: Three consecutive 6s forfeit turn!
         if (newConsecutiveSixes >= 3) {
-            val nextSeat = findNextActiveSeat(state.copy(players = updatedPlayers), curSeat)
-            return state.copy(
-                players = updatedPlayers,
-                diceValue = roll,
-                consecutiveSixes = 0,
+            val afterState = state.copy(players = updatedPlayers, diceValue = roll, consecutiveSixes = 0)
+            if (isTurbo && updatedPlayers.all { it.movesLeft <= 0 }) {
+                return finishRushByTimer(afterState)
+            }
+            val nextSeat = findNextActiveSeat(afterState, curSeat)
+            return afterState.copy(
                 currentTurnSeat = nextSeat,
                 phase = TurnPhase.WAITING_FOR_ROLL,
                 movableTokenIds = emptyList(),
@@ -256,6 +279,9 @@ object LudoEngine {
         val (targetSeat, movable) = getMovableTokens(tempState, curSeat, roll)
 
         if (movable.isEmpty()) {
+            if (isTurbo && updatedPlayers.all { it.movesLeft <= 0 }) {
+                return finishRushByTimer(tempState)
+            }
             val nextSeat = findNextActiveSeat(tempState, curSeat)
             return tempState.copy(
                 currentTurnSeat = nextSeat,
@@ -278,7 +304,7 @@ object LudoEngine {
         val moveSeat = state.controllingSeatForMove
         val turnSeat = state.currentTurnSeat
         val dice = state.diceValue
-        val movingPlayer = state.players[moveSeat]
+        val movingPlayer = state.players.getOrNull(moveSeat) ?: return state to MoveEffect()
         val token = movingPlayer.tokens.firstOrNull { it.id == tokenId }
             ?: return state to MoveEffect()
 
@@ -287,11 +313,12 @@ object LudoEngine {
         val reachedHome = newProgress == state.finishProgress
 
         var capturedColor: LudoColor? = null
+        var capturedCount = 0
         val newGlobal = state.globalTrackIndex(movingPlayer.armIndex, newProgress)
         val isSafe = newGlobal != null && state.isSafeGlobalCell(newGlobal)
 
         val isSupreme = state.config.variant == LudoRuleVariant.SUPREME || state.config.variant == LudoRuleVariant.TURBO
-        // Check captures on outer track (unless safe cell or teammate!)
+        // Check captures on outer track (unless safe cell, shielded seat, or teammate!)
         var updatedPlayers = state.players.map { p ->
             if (p.seatIndex == moveSeat) {
                 val newTokens = p.tokens.map { t ->
@@ -313,6 +340,7 @@ object LudoEngine {
                     if (victims.isNotEmpty()) {
                         val victim = victims.first()
                         capturedColor = p.color
+                        capturedCount++
                         val resetProg = if (isSupreme) 0 else -1
                         val lostPts = if (isSupreme) victim.progress.coerceAtLeast(0) else 0
                         p.copy(
@@ -326,10 +354,10 @@ object LudoEngine {
             }
         }
 
-        if (capturedColor != null) {
+        if (capturedCount > 0) {
             val capBonus = if (isSupreme) 56 else 40
             updatedPlayers = updatedPlayers.map { p ->
-                if (p.seatIndex == turnSeat) p.copy(captures = p.captures + 1, score = p.score + capBonus) else p
+                if (p.seatIndex == turnSeat) p.copy(captures = p.captures + capturedCount, score = p.score + capBonus * capturedCount) else p
             }
         }
 
@@ -351,20 +379,27 @@ object LudoEngine {
         if (state.config.isTeamUp) {
             val team0Done = updatedPlayers.filter { it.teamId == 0 }.all { it.finishedRank > 0 }
             val team1Done = updatedPlayers.filter { it.teamId == 1 }.all { it.finishedRank > 0 }
-            if (team0Done) {
-                winningTeamId = 0
+            if (team0Done || team1Done) {
+                winningTeamId = if (team0Done) 0 else 1
                 isMatchOver = true
-            } else if (team1Done) {
-                winningTeamId = 1
-                isMatchOver = true
+                // Assign losing team seats finishedRank = 2 so podium/results never treat rank 0 as Rank #1!
+                updatedPlayers = updatedPlayers.map { p ->
+                    if (p.teamId == winningTeamId) p.copy(finishedRank = 1)
+                    else p.copy(finishedRank = 2)
+                }
+                winnersOrder = updatedPlayers.filter { it.teamId == winningTeamId }.map { it.seatIndex } +
+                    updatedPlayers.filter { it.teamId != winningTeamId }.map { it.seatIndex }
             }
         } else {
             val remaining = updatedPlayers.filter { it.finishedRank == 0 }
-            if (remaining.size <= 1 || (state.config.variant != LudoRuleVariant.CLASSIC && winnersOrder.isNotEmpty())) {
+            val needTwoWinners = state.config.twoWinnersSplit && updatedPlayers.size >= 4
+            val nonClassicSingleEnd = state.config.variant != LudoRuleVariant.CLASSIC &&
+                ((needTwoWinners && winnersOrder.size >= 2) || (!needTwoWinners && winnersOrder.isNotEmpty()))
+            if (remaining.size <= 1 || nonClassicSingleEnd) {
                 isMatchOver = true
-                // Rank remaining players by score/progress
                 val sortedRem = remaining.sortedByDescending { p ->
-                    p.tokens.sumOf { if (it.progress < 0) 0 else it.progress + 1 }
+                    if (isSupreme) p.score * 100 + p.captures * 10
+                    else p.tokens.sumOf { if (it.progress < 0) 0 else it.progress + 1 }
                 }
                 var nextRank = winnersOrder.size + 1
                 for (r in sortedRem) {
@@ -377,7 +412,7 @@ object LudoEngine {
             }
         }
 
-        // In Turbo 24-Moves mode, finish automatically once all players exhaust their 24 moves!
+        // In Turbo Moves mode, finish automatically once all players exhaust their moves!
         if (state.config.variant == LudoRuleVariant.TURBO && !isMatchOver && updatedPlayers.all { it.movesLeft <= 0 }) {
             val finState = finishRushByTimer(state.copy(players = updatedPlayers))
             return finState to MoveEffect(
@@ -399,12 +434,17 @@ object LudoEngine {
 
         val msg = when {
             isMatchOver -> "🏆 Match Complete!"
-            capturedColor != null -> "💥 Captured ${capturedColor!!.displayName}! Extra roll!"
-            reachedHome -> "🏠 Token reached Home! Extra roll!"
-            exitedYard -> "🎲 Token entered board! Extra roll!"
-            dice == 6 -> "🎲 Rolled 6! Bonus turn!"
+            capturedColor != null && extraTurn -> "💥 Captured ${capturedColor!!.displayName}! Extra roll!"
+            capturedColor != null -> "💥 Captured ${capturedColor!!.displayName}!"
+            reachedHome && extraTurn -> "🏠 Token reached Home! Extra roll!"
+            reachedHome -> "🏠 Token reached Home!"
+            exitedYard && extraTurn -> "🎲 Token entered board! Extra roll!"
+            dice == 6 && extraTurn -> "🎲 Rolled 6! Bonus turn!"
             else -> "${updatedPlayers[nextSeat].name}'s Turn"
         }
+
+        // Only expire a seat's shield when turn actually advances to that seat (NOT on your own extra turn!)
+        val nextShielded = if (nextSeat != turnSeat) state.shieldedSeats - nextSeat else state.shieldedSeats
 
         val nextState = state.copy(
             players = updatedPlayers,
@@ -414,7 +454,7 @@ object LudoEngine {
             movableTokenIds = emptyList(),
             winnersOrder = winnersOrder,
             winningTeamId = winningTeamId,
-            shieldedSeats = state.shieldedSeats - nextSeat,
+            shieldedSeats = nextShielded,
             rerollUsedThisTurn = false,
             bannerText = msg
         )
@@ -439,14 +479,16 @@ object LudoEngine {
         val updated = state.players.map { p ->
             p.copy(finishedRank = order.indexOf(p.seatIndex) + 1)
         }
+        val winner = ranked.firstOrNull()
         return state.copy(
             players = updated,
             winnersOrder = order,
+            winningTeamId = winner?.teamId ?: -1,
             phase = TurnPhase.MATCH_OVER,
             bannerText = when (state.config.variant) {
-                LudoRuleVariant.TURBO -> "⚡ Turbo 24-Moves Over! ${ranked.first().name} Wins (${ranked.first().score} pts)!"
-                LudoRuleVariant.SUPREME -> "⏱️ Supreme Score Over! ${ranked.first().name} Wins (${ranked.first().score} pts)!"
-                else -> "⏱️ Rush Time Up! ${ranked.first().name} Wins!"
+                LudoRuleVariant.TURBO -> "⚡ Turbo Moves Over! ${winner?.name ?: "Player"} Wins (${winner?.score ?: 0} pts)!"
+                LudoRuleVariant.SUPREME -> "⏱️ Supreme Score Over! ${winner?.name ?: "Player"} Wins (${winner?.score ?: 0} pts)!"
+                else -> "⏱️ Rush Time Up! ${winner?.name ?: "Player"} Wins!"
             }
         )
     }
@@ -463,7 +505,7 @@ object LudoEngine {
             phase = if (movable.isEmpty()) TurnPhase.WAITING_FOR_ROLL else TurnPhase.WAITING_FOR_MOVE,
             controllingSeatForMove = targetSeat,
             movableTokenIds = movable,
-            bannerText = "🛡️ Admin set Dice = $clamped (${state.players[curSeat].name})"
+            bannerText = "🛡️ Admin set Dice = $clamped (${state.players.getOrNull(curSeat)?.name ?: "Player"})"
         )
     }
 
@@ -486,16 +528,38 @@ object LudoEngine {
         val targetPlayer = updatedPlayers[seatIndex]
         val finCount = targetPlayer.tokens.count { it.progress >= state.finishProgress }
         var winners = state.winnersOrder
+        var winningTeamId = state.winningTeamId
         var phase = state.phase
+
         if (finCount >= state.tokensNeededToWin && targetPlayer.finishedRank == 0) {
             val rank = winners.size + 1
             winners = winners + seatIndex
             updatedPlayers = updatedPlayers.map { p ->
                 if (p.seatIndex == seatIndex) p.copy(finishedRank = rank) else p
             }
-            val rem = updatedPlayers.filter { it.finishedRank == 0 }
-            if (rem.size <= 1 || state.config.variant != LudoRuleVariant.CLASSIC) {
-                phase = TurnPhase.MATCH_OVER
+            if (state.config.isTeamUp) {
+                val t0 = updatedPlayers.filter { it.teamId == 0 }.all { it.finishedRank > 0 }
+                val t1 = updatedPlayers.filter { it.teamId == 1 }.all { it.finishedRank > 0 }
+                if (t0 || t1) {
+                    winningTeamId = if (t0) 0 else 1
+                    phase = TurnPhase.MATCH_OVER
+                    updatedPlayers = updatedPlayers.map { p ->
+                        p.copy(finishedRank = if (p.teamId == winningTeamId) 1 else 2)
+                    }
+                }
+            } else {
+                val rem = updatedPlayers.filter { it.finishedRank == 0 }
+                if (rem.size <= 1 || state.config.variant != LudoRuleVariant.CLASSIC) {
+                    phase = TurnPhase.MATCH_OVER
+                    var nextRank = winners.size + 1
+                    for (r in rem) {
+                        winners = winners + r.seatIndex
+                        val assign = nextRank++
+                        updatedPlayers = updatedPlayers.map { p ->
+                            if (p.seatIndex == r.seatIndex) p.copy(finishedRank = assign) else p
+                        }
+                    }
+                }
             }
         } else if (finCount < state.tokensNeededToWin && targetPlayer.finishedRank > 0) {
             winners = winners - seatIndex
@@ -507,13 +571,25 @@ object LudoEngine {
         val temp = state.copy(
             players = updatedPlayers,
             winnersOrder = winners,
+            winningTeamId = winningTeamId,
             phase = phase,
             bannerText = "🛡️ Admin moved ${targetPlayer.color.displayName} Goti #${tokenId + 1} → ${if (clampedProg == -1) "Yard" else if (clampedProg >= state.finishProgress) "HOME" else "Step $clampedProg"}"
         )
-        // Refresh movable tokens if waiting for move
+
+        // Refresh movable tokens if waiting for move; advance turn cleanly if teleport eliminated all legal moves!
         return if (temp.phase == TurnPhase.WAITING_FOR_MOVE) {
             val (ctrlSeat, mov) = getMovableTokens(temp, temp.currentTurnSeat, temp.diceValue)
-            temp.copy(controllingSeatForMove = ctrlSeat, movableTokenIds = mov)
+            if (mov.isEmpty()) {
+                val nextSeat = findNextActiveSeat(temp, temp.currentTurnSeat)
+                temp.copy(
+                    currentTurnSeat = nextSeat,
+                    phase = TurnPhase.WAITING_FOR_ROLL,
+                    movableTokenIds = emptyList(),
+                    consecutiveSixes = 0
+                )
+            } else {
+                temp.copy(controllingSeatForMove = ctrlSeat, movableTokenIds = mov)
+            }
         } else temp
     }
 
@@ -538,8 +614,13 @@ object LudoEngine {
         if (winnerSeat !in state.players.indices) return state
         val others = state.players.indices.filter { it != winnerSeat }
         val order = listOf(winnerSeat) + others
+        val winnerTeam = state.players[winnerSeat].teamId
         val updated = state.players.map { p ->
-            val rank = order.indexOf(p.seatIndex) + 1
+            val rank = if (state.config.isTeamUp && winnerTeam >= 0) {
+                if (p.teamId == winnerTeam) 1 else 2
+            } else {
+                order.indexOf(p.seatIndex) + 1
+            }
             if (p.seatIndex == winnerSeat) {
                 p.copy(
                     finishedRank = 1,
@@ -552,7 +633,7 @@ object LudoEngine {
         return state.copy(
             players = updated,
             winnersOrder = order,
-            winningTeamId = state.players[winnerSeat].teamId,
+            winningTeamId = winnerTeam,
             phase = TurnPhase.MATCH_OVER,
             bannerText = "🛡️ Admin declared ${state.players[winnerSeat].name} Winner!"
         )
@@ -560,9 +641,12 @@ object LudoEngine {
 
     private fun findNextActiveSeat(state: MatchState, fromSeat: Int): Int {
         val n = state.players.size
+        if (n == 0) return 0
+        val isTurbo = state.config.variant == LudoRuleVariant.TURBO
         for (offset in 1..n) {
             val cand = (fromSeat + offset) % n
             val p = state.players[cand]
+            if (isTurbo && p.movesLeft <= 0) continue
             if (p.finishedRank == 0) return cand
             if (state.config.isTeamUp) {
                 val hasUnfinishedPartner = state.players.any { it.teamId == p.teamId && it.finishedRank == 0 }
@@ -578,7 +662,7 @@ object LudoEngine {
      */
     fun chooseBestAIMove(state: MatchState): Int {
         val seat = state.controllingSeatForMove
-        val player = state.players[seat]
+        val player = state.players.getOrNull(seat) ?: return 0
         val movable = state.movableTokenIds
         if (movable.size <= 1) return movable.firstOrNull() ?: 0
 
@@ -587,7 +671,7 @@ object LudoEngine {
         var bestScore = Int.MIN_VALUE
 
         for (tId in movable) {
-            val token = player.tokens.first { it.id == tId }
+            val token = player.tokens.firstOrNull { it.id == tId } ?: continue
             var score = 0
             val nextProg = if (token.progress == -1) 0 else token.progress + dice
 
@@ -603,6 +687,7 @@ object LudoEngine {
             if (nextGlobal != null && !isNextSafe) {
                 val canCapture = state.players.any { op ->
                     op.seatIndex != seat &&
+                        op.seatIndex !in state.shieldedSeats &&
                         !(state.config.isTeamUp && op.teamId == player.teamId) &&
                         op.tokens.any { ot -> state.globalTrackIndex(op.armIndex, ot.progress) == nextGlobal }
                 }

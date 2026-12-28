@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.ludocrown.app.data.*
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
+import com.ludocrown.app.utils.QrCodeEncoder
 
 private enum class WalletTab(val icon: String, val label: String) {
     ADD_CASH("➕", "Add Cash"),
@@ -40,11 +41,16 @@ private enum class WalletTab(val icon: String, val label: String) {
     PASSBOOK("📒", "Passbook")
 }
 
+private val UPI_REGEX = Regex("^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,32}$")
+private val PAN_REGEX = Regex("^[A-Z]{5}[0-9]{4}[A-Z]$")
+private val IFSC_REGEX = Regex("^[A-Z]{4}0[A-Z0-9]{6}$")
+
 /**
  * Full 3-Bucket RMG INR Wallet Screen:
  * - Deposit Balance + Withdrawable Winnings + Bonus Cash
- * - Manual UPI QR + GPay/PhonePe/Paytm Deep-Link + 12-Digit UTR Submission + Optional Admin Test Mode Instant Top-Up
- * - UPI & Bank Withdrawal Requests with Escrow & Admin Approval Status
+ * - Real Scannable ISO/IEC 18004 UPI QR + GPay/PhonePe/Paytm Deep-Link + Verified 12-Digit UTR Submission
+ * - Strict Validation + In-Flight Double-Tap Locks + Daily Deposit Limit Guard
+ * - UPI & Bank Withdrawal Requests with Admin Approval Status
  * - PAN / Aadhaar / Bank KYC Verification + Refer & Earn ₹ Bonus
  * - Full INR Passbook Transaction Ledger synced with MongoDB Atlas!
  */
@@ -56,10 +62,10 @@ fun CashWalletScreen(
     myDeposits: List<DepositReqItem>,
     myWithdrawals: List<WithdrawReqItem>,
     onRefreshWallet: () -> Unit,
-    onSubmitDeposit: (amountInr: Int, utr: String, upiApp: String, isTestTopup: Boolean) -> Unit,
-    onSubmitWithdrawal: (amountInr: Int, method: String, upiId: String, bankAcc: String, ifsc: String, holder: String) -> Unit,
-    onSubmitKyc: (fullName: String, pan: String, aadhaar4: String, upiId: String, bankAcc: String, ifsc: String) -> Unit,
-    onApplyReferral: (code: String) -> Unit,
+    onSubmitDeposit: (amountInr: Int, utr: String, upiApp: String, onComplete: (Boolean) -> Unit) -> Unit,
+    onSubmitWithdrawal: (amountInr: Int, method: String, upiId: String, bankAcc: String, ifsc: String, holder: String, onComplete: (Boolean) -> Unit) -> Unit,
+    onSubmitKyc: (fullName: String, pan: String, aadhaar4: String, upiId: String, bankAcc: String, ifsc: String, onComplete: (Boolean) -> Unit) -> Unit,
+    onApplyReferral: (code: String, onComplete: (Boolean) -> Unit) -> Unit,
     onShowToast: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -70,23 +76,27 @@ fun CashWalletScreen(
     var depositAmtText by remember { mutableStateOf("100") }
     var utrText by remember { mutableStateOf("") }
     var selectedUpiApp by remember { mutableStateOf("PhonePe / GPay") }
+    var depositBusy by remember { mutableStateOf(false) }
 
     // Withdraw Form
     var withdrawAmtText by remember { mutableStateOf("100") }
     var withdrawMethod by remember { mutableStateOf("UPI") } // UPI | BANK
-    var withdrawUpi by remember { mutableStateOf(profile.kycUpiId.ifBlank { "" }) }
+    var withdrawUpi by remember(profile.kycUpiId) { mutableStateOf(profile.kycUpiId.ifBlank { "" }) }
     var withdrawBankAcc by remember { mutableStateOf("") }
     var withdrawIfsc by remember { mutableStateOf("") }
-    var withdrawHolder by remember { mutableStateOf(profile.kycFullName.ifBlank { profile.name }) }
+    var withdrawHolder by remember(profile.kycFullName, profile.name) { mutableStateOf(profile.kycFullName.ifBlank { profile.name }) }
+    var withdrawBusy by remember { mutableStateOf(false) }
 
     // KYC & Referral Form
-    var kycName by remember { mutableStateOf(profile.kycFullName) }
-    var kycPan by remember { mutableStateOf(profile.kycPan) }
-    var kycAadhaar by remember { mutableStateOf(profile.kycAadhaarLast4) }
-    var kycUpi by remember { mutableStateOf(profile.kycUpiId) }
+    var kycName by remember(profile.kycFullName) { mutableStateOf(profile.kycFullName) }
+    var kycPan by remember(profile.kycPan) { mutableStateOf(profile.kycPan) }
+    var kycAadhaar by remember(profile.kycAadhaarLast4) { mutableStateOf(profile.kycAadhaarLast4) }
+    var kycUpi by remember(profile.kycUpiId) { mutableStateOf(profile.kycUpiId) }
     var kycBank by remember { mutableStateOf("") }
     var kycIfsc by remember { mutableStateOf("") }
+    var kycBusy by remember { mutableStateOf(false) }
     var friendRefCode by remember { mutableStateOf("") }
+    var refBusy by remember { mutableStateOf(false) }
 
     var passbookFilter by remember { mutableStateOf("ALL") }
 
@@ -206,11 +216,20 @@ fun CashWalletScreen(
             ) {
                 when (tab) {
                     WalletTab.ADD_CASH -> {
-                        val depAmt = depositAmtText.toIntOrNull() ?: 100
-                        val upiUri = "upi://pay?pa=${Uri.encode(adminConfig.adminUpiId)}&pn=${Uri.encode(adminConfig.adminUpiName)}&am=$depAmt&cu=INR&tn=${Uri.encode("LudoCrown_${profile.name}")}"
+                        val depAmt = depositAmtText.toIntOrNull() ?: 0
+                        val qrAmt = depAmt.coerceAtLeast(adminConfig.minDepositInr)
+                        val upiUri = "upi://pay?pa=${Uri.encode(adminConfig.adminUpiId)}&pn=${Uri.encode(adminConfig.adminUpiName)}&am=$qrAmt&cu=INR&tn=${Uri.encode("LudoCrown_${profile.name.take(16)}")}"
 
                         CashCard("➕ ADD REAL MONEY VIA UPI (0% FEE)") {
-                            Text("Select Amount (Min ₹${adminConfig.minDepositInr} • Max ₹${adminConfig.maxDepositInr})", color = Color(0xFFBFDBFE), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                buildString {
+                                    append("Min ₹${adminConfig.minDepositInr} • Max ₹${adminConfig.maxDepositInr}")
+                                    if (profile.dailyDepositLimitInr > 0) append(" • Safe-Play Cap ₹${profile.dailyDepositLimitInr}/day")
+                                },
+                                color = Color(0xFFBFDBFE),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 listOf(50, 100, 250, 500, 1000).forEach { a ->
                                     val sel = depAmt == a
@@ -235,7 +254,7 @@ fun CashWalletScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
-                            // UPI QR + Copy UPI ID + Open UPI App Button
+                            // REAL Scannable ISO/IEC 18004 UPI QR + Copy UPI ID + Open UPI App Button
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -246,9 +265,9 @@ fun CashWalletScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                UpiQrCanvas(payload = upiUri, modifier = Modifier.size(96.dp))
+                                UpiQrCanvas(payload = upiUri, modifier = Modifier.size(116.dp))
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text("PAY TO OFFICIAL UPI", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                                    Text("SCAN WITH ANY UPI APP", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
                                     Text(adminConfig.adminUpiId, color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
                                     Text(adminConfig.adminUpiName, color = Color(0xFF93C5FD), fontSize = 10.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -268,11 +287,15 @@ fun CashWalletScreen(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(Color(0xFF15803D))
                                                 .clickable {
-                                                    try {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUri))
-                                                        context.startActivity(Intent.createChooser(intent, "Pay ₹$depAmt via UPI"))
-                                                    } catch (_: Exception) {
-                                                        onShowToast("Copy UPI ID & pay via GPay/PhonePe/Paytm!")
+                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUri))
+                                                    if (intent.resolveActivity(context.packageManager) != null) {
+                                                        try {
+                                                            context.startActivity(Intent.createChooser(intent, "Pay ₹$qrAmt via UPI"))
+                                                        } catch (_: Exception) {
+                                                            onShowToast("Copy UPI ID & pay via GPay/PhonePe/Paytm!")
+                                                        }
+                                                    } else {
+                                                        onShowToast("No UPI app detected — Copy UPI ID or scan QR!")
                                                     }
                                                 }
                                                 .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -283,7 +306,7 @@ fun CashWalletScreen(
 
                             OutlinedTextField(
                                 value = utrText,
-                                onValueChange = { utrText = it.filter { c -> c.isLetterOrDigit() }.take(18) },
+                                onValueChange = { utrText = it.filter { c -> c.isLetterOrDigit() }.uppercase().take(22) },
                                 label = { Text("Enter 12-Digit UPI UTR / Ref No.") },
                                 singleLine = true,
                                 colors = inputColors,
@@ -291,33 +314,29 @@ fun CashWalletScreen(
                             )
 
                             RoyalGreenPillButton(
-                                text = "✅ SUBMIT ₹$depAmt DEPOSIT (UTR APPROVAL)",
+                                text = if (depositBusy) "⏳ SUBMITTING..." else "✅ SUBMIT ₹$depAmt DEPOSIT (UTR APPROVAL)",
+                                enabled = !depositBusy,
                                 onClick = {
-                                    if (depAmt < adminConfig.minDepositInr || depAmt > adminConfig.maxDepositInr) {
-                                        onShowToast("Deposit must be ₹${adminConfig.minDepositInr}–₹${adminConfig.maxDepositInr}")
-                                    } else if (utrText.length < 6) {
-                                        onShowToast("Enter valid 12-digit UTR number from your UPI app")
-                                    } else {
-                                        onSubmitDeposit(depAmt, utrText, selectedUpiApp, false)
-                                        utrText = ""
+                                    if (depositBusy) return@RoyalGreenPillButton
+                                    val cleanUtr = utrText.trim().uppercase()
+                                    when {
+                                        depAmt < adminConfig.minDepositInr || depAmt > adminConfig.maxDepositInr ->
+                                            onShowToast("Deposit must be ₹${adminConfig.minDepositInr}–₹${adminConfig.maxDepositInr}")
+                                        profile.dailyDepositLimitInr > 0 && depAmt > profile.dailyDepositLimitInr ->
+                                            onShowToast("🛡️ Blocked by your Safe-Play daily cap of ₹${profile.dailyDepositLimitInr}")
+                                        cleanUtr.length !in 12..22 ->
+                                            onShowToast("Enter valid 12-digit UTR / Reference number from your UPI app")
+                                        else -> {
+                                            depositBusy = true
+                                            onSubmitDeposit(depAmt, cleanUtr, selectedUpiApp) { ok ->
+                                                depositBusy = false
+                                                if (ok) utrText = ""
+                                            }
+                                        }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
-
-                            if (adminConfig.rmgAllowTestTopup) {
-                                RoyalBluePillButton(
-                                    text = "⚡ INSTANT TEST DEPOSIT +₹$depAmt (ADMIN TEST MODE)",
-                                    onClick = {
-                                        if (depAmt < adminConfig.minDepositInr || depAmt > adminConfig.maxDepositInr) {
-                                            onShowToast("Deposit must be ₹${adminConfig.minDepositInr}–₹${adminConfig.maxDepositInr}")
-                                        } else {
-                                            onSubmitDeposit(depAmt, "TEST_INSTANT", "TEST_MODE", true)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
                         }
 
                         if (myDeposits.isNotEmpty()) {
@@ -344,7 +363,7 @@ fun CashWalletScreen(
                     }
 
                     WalletTab.WITHDRAW -> {
-                        val wAmt = withdrawAmtText.toIntOrNull() ?: 100
+                        val wAmt = withdrawAmtText.toIntOrNull() ?: 0
                         val kycBlocked = adminConfig.kycRequiredForWithdraw && profile.kycStatus != "VERIFIED"
 
                         CashCard("💸 WITHDRAW WINNINGS TO UPI / BANK") {
@@ -397,7 +416,7 @@ fun CashWalletScreen(
                             if (withdrawMethod == "UPI") {
                                 OutlinedTextField(
                                     value = withdrawUpi,
-                                    onValueChange = { withdrawUpi = it },
+                                    onValueChange = { withdrawUpi = it.trim() },
                                     label = { Text("Your UPI ID (e.g. yourname@ybl / @okaxis)") },
                                     singleLine = true,
                                     colors = inputColors,
@@ -414,15 +433,15 @@ fun CashWalletScreen(
                                 )
                                 OutlinedTextField(
                                     value = withdrawBankAcc,
-                                    onValueChange = { withdrawBankAcc = it.filter(Char::isDigit).take(20) },
-                                    label = { Text("Bank Account Number") },
+                                    onValueChange = { withdrawBankAcc = it.filter(Char::isDigit).take(18) },
+                                    label = { Text("Bank Account Number (9–18 digits)") },
                                     singleLine = true,
                                     colors = inputColors,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 OutlinedTextField(
                                     value = withdrawIfsc,
-                                    onValueChange = { withdrawIfsc = it.uppercase().take(12) },
+                                    onValueChange = { withdrawIfsc = it.filter { c -> c.isLetterOrDigit() }.uppercase().take(11) },
                                     label = { Text("IFSC Code (e.g. SBIN0001234)") },
                                     singleLine = true,
                                     colors = inputColors,
@@ -431,19 +450,29 @@ fun CashWalletScreen(
                             }
 
                             RoyalGreenPillButton(
-                                text = "💸 REQUEST WITHDRAWAL ₹$wAmt",
-                                enabled = !kycBlocked,
+                                text = if (withdrawBusy) "⏳ REQUESTING..." else "💸 REQUEST WITHDRAWAL ₹$wAmt",
+                                enabled = !kycBlocked && !withdrawBusy,
                                 onClick = {
+                                    if (withdrawBusy) return@RoyalGreenPillButton
                                     when {
                                         wAmt < adminConfig.minWithdrawInr || wAmt > adminConfig.maxWithdrawInr ->
                                             onShowToast("Amount must be ₹${adminConfig.minWithdrawInr}–₹${adminConfig.maxWithdrawInr}")
                                         profile.cashWinnings < wAmt ->
                                             onShowToast("Insufficient Winnings Balance (Available: ${RmgWalletMath.formatInr(profile.cashWinnings)})")
-                                        withdrawMethod == "UPI" && !withdrawUpi.contains("@") ->
-                                            onShowToast("Enter a valid UPI ID containing @")
-                                        withdrawMethod == "BANK" && (withdrawBankAcc.length < 8 || withdrawIfsc.length < 8) ->
-                                            onShowToast("Enter valid Bank A/C & IFSC code")
-                                        else -> onSubmitWithdrawal(wAmt, withdrawMethod, withdrawUpi, withdrawBankAcc, withdrawIfsc, withdrawHolder)
+                                        withdrawMethod == "UPI" && !UPI_REGEX.matches(withdrawUpi.trim()) ->
+                                            onShowToast("Enter a valid UPI ID (e.g. name@ybl)")
+                                        withdrawMethod == "BANK" && withdrawHolder.trim().length < 3 ->
+                                            onShowToast("Enter account holder name")
+                                        withdrawMethod == "BANK" && withdrawBankAcc.length !in 9..18 ->
+                                            onShowToast("Bank Account must be 9–18 digits")
+                                        withdrawMethod == "BANK" && !IFSC_REGEX.matches(withdrawIfsc.trim()) ->
+                                            onShowToast("Enter valid 11-char IFSC (e.g. SBIN0001234)")
+                                        else -> {
+                                            withdrawBusy = true
+                                            onSubmitWithdrawal(wAmt, withdrawMethod, withdrawUpi.trim(), withdrawBankAcc, withdrawIfsc.trim(), withdrawHolder.trim()) {
+                                                withdrawBusy = false
+                                            }
+                                        }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
@@ -474,6 +503,7 @@ fun CashWalletScreen(
                     }
 
                     WalletTab.KYC_REFER -> {
+                        val kycLocked = profile.kycStatus == "VERIFIED" || profile.kycStatus == "PENDING"
                         CashCard("🪪 KYC VERIFICATION (PAN / AADHAAR / BANK)") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -483,23 +513,36 @@ fun CashWalletScreen(
                                 Text("Current KYC Status:", color = Color(0xFFBFDBFE), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 RmgStatusPill(profile.kycStatus)
                             }
-                            OutlinedTextField(value = kycName, onValueChange = { kycName = it }, label = { Text("Legal Full Name (As on PAN)") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = kycPan, onValueChange = { kycPan = it.uppercase().take(10) }, label = { Text("10-Char PAN Number (e.g. ABCDE1234F)") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = kycAadhaar, onValueChange = { kycAadhaar = it.filter(Char::isDigit).take(4) }, label = { Text("Aadhaar Last 4 Digits") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = kycUpi, onValueChange = { kycUpi = it }, label = { Text("Verified UPI ID") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = kycName, onValueChange = { kycName = it }, enabled = !kycLocked, label = { Text("Legal Full Name (As on PAN)") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = kycPan, onValueChange = { kycPan = it.filter { c -> c.isLetterOrDigit() }.uppercase().take(10) }, enabled = !kycLocked, label = { Text("10-Char PAN Number (e.g. ABCDE1234F)") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = kycAadhaar, onValueChange = { kycAadhaar = it.filter(Char::isDigit).take(4) }, enabled = !kycLocked, label = { Text("Aadhaar Last 4 Digits") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = kycUpi, onValueChange = { kycUpi = it.trim() }, enabled = !kycLocked, label = { Text("Verified UPI ID") }, singleLine = true, colors = inputColors, modifier = Modifier.fillMaxWidth())
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = kycBank, onValueChange = { kycBank = it.filter(Char::isDigit).take(18) }, label = { Text("Bank A/C (Optional)") }, singleLine = true, colors = inputColors, modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = kycIfsc, onValueChange = { kycIfsc = it.uppercase().take(11) }, label = { Text("IFSC") }, singleLine = true, colors = inputColors, modifier = Modifier.weight(0.7f))
+                                OutlinedTextField(value = kycBank, onValueChange = { kycBank = it.filter(Char::isDigit).take(18) }, enabled = !kycLocked, label = { Text("Bank A/C (Optional)") }, singleLine = true, colors = inputColors, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = kycIfsc, onValueChange = { kycIfsc = it.filter { c -> c.isLetterOrDigit() }.uppercase().take(11) }, enabled = !kycLocked, label = { Text("IFSC") }, singleLine = true, colors = inputColors, modifier = Modifier.weight(0.7f))
                             }
                             RoyalGreenPillButton(
-                                text = if (profile.kycStatus == "VERIFIED") "✅ KYC VERIFIED" else "🪪 SUBMIT KYC FOR APPROVAL",
-                                enabled = profile.kycStatus != "VERIFIED",
+                                text = when {
+                                    profile.kycStatus == "VERIFIED" -> "✅ KYC VERIFIED"
+                                    profile.kycStatus == "PENDING" -> "⏳ KYC UNDER REVIEW"
+                                    kycBusy -> "⏳ SUBMITTING..."
+                                    else -> "🪪 SUBMIT KYC FOR APPROVAL"
+                                },
+                                enabled = !kycLocked && !kycBusy,
                                 onClick = {
+                                    if (kycBusy) return@RoyalGreenPillButton
                                     when {
-                                        kycName.trim().length < 3 -> onShowToast("Enter your full name")
-                                        kycPan.length != 10 -> onShowToast("PAN must be 10 characters")
+                                        kycName.trim().length < 3 -> onShowToast("Enter your full legal name")
+                                        !PAN_REGEX.matches(kycPan.trim()) -> onShowToast("Invalid PAN format (e.g. ABCDE1234F)")
                                         kycAadhaar.length != 4 -> onShowToast("Enter Aadhaar last 4 digits")
-                                        else -> onSubmitKyc(kycName.trim(), kycPan, kycAadhaar, kycUpi.trim(), kycBank, kycIfsc)
+                                        kycUpi.isNotBlank() && !UPI_REGEX.matches(kycUpi.trim()) -> onShowToast("Enter a valid UPI ID (e.g. name@ybl)")
+                                        kycIfsc.isNotBlank() && !IFSC_REGEX.matches(kycIfsc.trim()) -> onShowToast("Enter valid 11-char IFSC")
+                                        else -> {
+                                            kycBusy = true
+                                            onSubmitKyc(kycName.trim(), kycPan.trim(), kycAadhaar, kycUpi.trim(), kycBank, kycIfsc.trim()) {
+                                                kycBusy = false
+                                            }
+                                        }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
@@ -543,7 +586,7 @@ fun CashWalletScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(
                                         value = friendRefCode,
-                                        onValueChange = { friendRefCode = it.uppercase().take(14) },
+                                        onValueChange = { friendRefCode = it.filter { c -> c.isLetterOrDigit() }.uppercase().take(14) },
                                         label = { Text("Friend's Code (or CROWNVIP)") },
                                         singleLine = true,
                                         colors = inputColors,
@@ -552,15 +595,19 @@ fun CashWalletScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFFD97706))
-                                            .clickable {
+                                            .background(if (refBusy) Color(0xFF475569) else Color(0xFFD97706))
+                                            .clickable(enabled = !refBusy) {
                                                 if (friendRefCode.length >= 4) {
-                                                    onApplyReferral(friendRefCode)
-                                                    friendRefCode = ""
+                                                    refBusy = true
+                                                    val code = friendRefCode
+                                                    onApplyReferral(code) { ok ->
+                                                        refBusy = false
+                                                        if (ok) friendRefCode = ""
+                                                    }
                                                 }
                                             }
                                             .padding(horizontal = 14.dp, vertical = 14.dp)
-                                    ) { Text("CLAIM", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+                                    ) { Text(if (refBusy) "..." else "CLAIM", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
                                 }
                             } else {
                                 Text("✅ Referral Applied: ${profile.referredBy}", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 12.sp)
@@ -680,43 +727,31 @@ fun RmgStatusPill(status: String) {
 }
 
 /**
- * Pure Kotlin deterministic UPI QR Visual Matrix (Zero paid API calls, crisp high-contrast finder patterns!)
+ * REAL Scannable ISO/IEC 18004 QR Code Canvas (Reed-Solomon ECC-L, scannable by GPay, PhonePe & Paytm!)
  */
 @Composable
 fun UpiQrCanvas(payload: String, modifier: Modifier = Modifier) {
-    val gridN = 21
+    val matrix = remember(payload) { QrCodeEncoder.encode(payload) }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(Color.White)
             .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(8.dp))
-            .padding(5.dp)
+            .padding(6.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val cell = size.width / gridN
-            val hashSeed = payload.hashCode()
-            fun isFinder(r: Int, c: Int): Boolean {
-                val tl = r < 7 && c < 7
-                val tr = r < 7 && c >= gridN - 7
-                val bl = r >= gridN - 7 && c < 7
-                return tl || tr || bl
-            }
-            fun drawFinder(sr: Int, sc: Int) {
-                drawRect(Color.Black, Offset(sc * cell, sr * cell), Size(7 * cell, 7 * cell))
-                drawRect(Color.White, Offset((sc + 1) * cell, (sr + 1) * cell), Size(5 * cell, 5 * cell))
-                drawRect(Color.Black, Offset((sc + 2) * cell, (sr + 2) * cell), Size(3 * cell, 3 * cell))
-            }
-            drawFinder(0, 0)
-            drawFinder(0, gridN - 7)
-            drawFinder(gridN - 7, 0)
-            for (r in 0 until gridN) {
-                for (c in 0 until gridN) {
-                    if (isFinder(r, c)) continue
-                    val idx = r * gridN + c
-                    val ch = payload[idx % payload.length].code
-                    val bit = ((ch * 31 + idx * 17 + hashSeed) ushr ((r + c) % 7)) and 1
-                    if (bit == 1 || (r == 6 && c % 2 == 0) || (c == 6 && r % 2 == 0)) {
-                        drawRect(Color(0xFF0F172A), Offset(c * cell, r * cell), Size(cell + 0.5f, cell + 0.5f))
+            val n = matrix.size
+            if (n <= 0) return@Canvas
+            val cell = size.width / n.toFloat()
+            for (r in 0 until n) {
+                val row = matrix[r]
+                for (c in 0 until n) {
+                    if (row[c]) {
+                        drawRect(
+                            color = Color.Black,
+                            topLeft = Offset(c * cell, r * cell),
+                            size = Size(cell + 0.5f, cell + 0.5f)
+                        )
                     }
                 }
             }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -27,14 +28,15 @@ import com.ludocrown.app.data.*
 import com.ludocrown.app.network.CloudMultiplayerManager
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.random.Random
 
 /**
- * Upgraded Snakes & Ladders (Saanp Seedhi) — Supports 2P / 3P / 4P / 5P / 6P (VS AI & Local Pass N Play)
- * + 4 Rich Visual Board Themes (Jungle, Royal Gold, Ocean Aqua, Neon Night)!
+ * Snakes & Ladders (Saanp Seedhi) — 2P–6P (VS AI & Local Pass-N-Play) + 4 Visual Board Themes!
+ * Re-charges Real Cash entry on Play Again, cancels active roll on exit, and honestly labels AI mode!
  */
 @Composable
 fun SnakesLaddersScreen(
@@ -42,7 +44,7 @@ fun SnakesLaddersScreen(
     adminConfig: AdminLiveConfig,
     startInCashMode: Boolean = false,
     sound: SoundEngine,
-    cloudManager: CloudMultiplayerManager,
+    @Suppress("UNUSED_PARAMETER") cloudManager: CloudMultiplayerManager,
     onWinReward: (Int) -> Unit,
     onCashEntry: (Double) -> CashSplitResult,
     onCashWinReward: (prizeInr: Double, rakeInr: Double, stakeInr: Double) -> Unit,
@@ -52,7 +54,6 @@ fun SnakesLaddersScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val cloudState by cloudManager.state.collectAsState()
     val ladders = remember { mapOf(4 to 25, 13 to 46, 33 to 49, 42 to 63, 50 to 69, 62 to 81, 74 to 92) }
     val snakes = remember { mapOf(27 to 5, 40 to 3, 43 to 18, 54 to 31, 66 to 45, 76 to 58, 89 to 53, 99 to 41) }
 
@@ -60,10 +61,9 @@ fun SnakesLaddersScreen(
     var isCashTable by remember(startInCashMode) { mutableStateOf(startInCashMode && adminConfig.rmgEnabled) }
     var cashStake by remember { mutableIntStateOf(25) }
     var playerCount by remember { mutableIntStateOf(2) }
-    var playMode by remember { mutableIntStateOf(0) } // 0=VS AI, 1=PASS N PLAY, 2=ONLINE CLOUD
-    val vsAi = playMode != 1
+    var playMode by remember { mutableIntStateOf(0) } // 0=VS AI, 1=LOCAL PASS-N-PLAY
+    val vsAi = playMode == 0
     var themeIdx by remember { mutableIntStateOf(0) } // 0=Jungle, 1=Royal Gold, 2=Ocean, 3=Neon
-    val snakesRoomCode = remember { "SL${(1000..9999).random()}" }
 
     val positions = remember { mutableStateListOf(1, 1, 1, 1, 1, 1) }
     var turnIdx by remember { mutableIntStateOf(0) }
@@ -71,6 +71,8 @@ fun SnakesLaddersScreen(
     var rolling by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("${profile.name}'s Turn — Tap Dice!") }
     var winner by remember { mutableStateOf<String?>(null) }
+    var winnerIsMe by remember { mutableStateOf(false) }
+    var activeRollJob by remember { mutableStateOf<Job?>(null) }
 
     val diceSkin = remember(profile.equippedDiceId) {
         GameCatalog.diceSkins.firstOrNull { it.id == profile.equippedDiceId } ?: GameCatalog.diceSkins.first()
@@ -78,80 +80,84 @@ fun SnakesLaddersScreen(
 
     fun seatName(idx: Int): String = when {
         idx == 0 -> profile.name
-        playMode == 2 -> listOf("Rohan_Cloud", "Priya_Online", "Vikram_5G", "Kabir_Pro", "Meera_X")[(idx - 1) % 5]
         playMode == 0 -> "Bot $idx"
         else -> "Player ${idx + 1}"
     }
 
     fun resetGame() {
+        activeRollJob?.cancel()
+        activeRollJob = null
         for (i in 0..5) positions[i] = 1
-        turnIdx = 0; dice = 6; winner = null; rolling = false
+        turnIdx = 0; dice = 6; winner = null; winnerIsMe = false; rolling = false
         status = "${seatName(0)}'s Turn — Tap Dice!"
     }
 
     fun rollNow() {
-        if (rolling || winner != null) return
-        scope.launch {
-            rolling = true
-            sound.playDiceRoll()
-            repeat(5) {
-                dice = Random.nextInt(1, 7)
-                delay(55)
-            }
-            val rolled = Random.nextInt(1, 7)
-            dice = rolled
-
-            val cur = positions[turnIdx]
-            val pName = seatName(turnIdx)
-            if (cur + rolled <= 100) {
-                var pos = cur
-                repeat(rolled) {
-                    pos++
-                    positions[turnIdx] = pos
-                    sound.playTokenStep()
-                    delay(90)
+        if (rolling || winner != null || inSetup) return
+        rolling = true
+        activeRollJob = scope.launch {
+            try {
+                sound.playDiceRoll()
+                repeat(5) {
+                    dice = Random.nextInt(1, 7)
+                    delay(55)
                 }
-                if (pos in ladders) {
-                    val top = ladders[pos]!!
-                    sound.playHomeReach()
-                    status = "🪜 $pName climbed $pos → $top!"
-                    delay(240)
-                    pos = top
-                    positions[turnIdx] = pos
-                } else if (pos in snakes) {
-                    val tail = snakes[pos]!!
-                    sound.playCapture()
-                    status = "🐍 $pName slid $pos → $tail!"
-                    delay(240)
-                    pos = tail
-                    positions[turnIdx] = pos
-                } else {
-                    status = "$pName rolled $rolled → Tile $pos"
-                }
+                val rolled = Random.nextInt(1, 7)
+                dice = rolled
 
-                if (pos == 100) {
-                    winner = pName
-                    sound.playVictory()
-                    if (isCashTable) {
-                        val (netPrize, rake) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
-                        if (turnIdx == 0) onCashWinReward(netPrize, rake, cashStake.toDouble())
-                        else onCashLossLog(cashStake.toDouble())
-                    } else {
-                        if (turnIdx == 0) onWinReward(350 * playerCount / 2)
+                val cur = positions[turnIdx]
+                val pName = seatName(turnIdx)
+                if (cur + rolled <= 100) {
+                    var pos = cur
+                    repeat(rolled) {
+                        pos++
+                        positions[turnIdx] = pos
+                        sound.playTokenStep()
+                        delay(90)
                     }
-                    rolling = false
-                    return@launch
-                }
-            } else {
-                status = "$pName needs exact ${100 - cur} to win!"
-            }
+                    if (pos in ladders) {
+                        val top = ladders[pos]!!
+                        sound.playHomeReach()
+                        status = "🪜 $pName climbed $pos → $top!"
+                        delay(240)
+                        pos = top
+                        positions[turnIdx] = pos
+                    } else if (pos in snakes) {
+                        val tail = snakes[pos]!!
+                        sound.playCapture()
+                        status = "🐍 $pName slid $pos → $tail!"
+                        delay(240)
+                        pos = tail
+                        positions[turnIdx] = pos
+                    } else {
+                        status = "$pName rolled $rolled → Tile $pos"
+                    }
 
-            if (rolled != 6) {
-                turnIdx = (turnIdx + 1) % playerCount
-            } else {
-                status = "🎲 $pName rolled 6! Extra turn!"
+                    if (pos == 100) {
+                        winner = pName
+                        winnerIsMe = (turnIdx == 0)
+                        sound.playVictory()
+                        if (isCashTable) {
+                            val (netPrize, rake) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
+                            if (turnIdx == 0) onCashWinReward(netPrize, rake, cashStake.toDouble())
+                            else onCashLossLog(cashStake.toDouble())
+                        } else {
+                            if (turnIdx == 0) onWinReward(350 * playerCount / 2)
+                        }
+                        return@launch
+                    }
+                } else {
+                    status = "$pName needs exact ${100 - cur} to win!"
+                }
+
+                if (rolled != 6) {
+                    turnIdx = (turnIdx + 1) % playerCount
+                } else {
+                    status = "🎲 $pName rolled 6! Extra turn!"
+                }
+            } finally {
+                rolling = false
             }
-            rolling = false
         }
     }
 
@@ -193,23 +199,22 @@ fun SnakesLaddersScreen(
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(0 to "🤖 VS AI", 1 to "👥 LOCAL", 2 to "🌐 ONLINE").forEach { (m, label) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(0 to "🤖 VS COMPUTER AI", 1 to "👥 PASS N PLAY").forEach { (m, label) ->
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (playMode == m) Color(0xFF15803D) else Color(0xFF0A1D4D))
                                     .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(12.dp))
-                                    .clickable { playMode = m }
+                                    .clickable {
+                                        playMode = m
+                                        if (m == 1) isCashTable = false // Real Cash tables play VS AI only
+                                    }
                                     .padding(vertical = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) { Text(label, color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
                         }
-                    }
-                    if (playMode == 2) {
-                        Spacer(Modifier.height(6.dp))
-                        Text("${cloudState.statusText} • Room $snakesRoomCode", color = Color(0xFF4ADE80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -232,9 +237,9 @@ fun SnakesLaddersScreen(
                     }
 
                     Spacer(Modifier.height(10.dp))
-                    if (adminConfig.rmgEnabled) {
+                    if (adminConfig.rmgEnabled && playMode == 0) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(false to "🪙 FREE COINS", true to "💵 REAL ₹ CASH").forEach { (cash, lbl) ->
+                            listOf(false to "🪙 FREE COINS", true to "💵 REAL ₹ CASH (VS AI)").forEach { (cash, lbl) ->
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -244,7 +249,7 @@ fun SnakesLaddersScreen(
                                         .clickable { isCashTable = cash }
                                         .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
-                                ) { Text(lbl, color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                                ) { Text(lbl, color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
                             }
                         }
                         if (isCashTable) {
@@ -280,7 +285,6 @@ fun SnakesLaddersScreen(
                                     return@RoyalGreenPillButton
                                 }
                             }
-                            if (playMode == 2) cloudManager.joinRoomChannel(snakesRoomCode, profile.name)
                             resetGame()
                             inSetup = false
                         },
@@ -302,7 +306,11 @@ fun SnakesLaddersScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                GoldBackButton(onClick = { inSetup = true })
+                GoldBackButton(onClick = {
+                    activeRollJob?.cancel()
+                    rolling = false
+                    inSetup = true
+                })
                 OutlinedArcadeText(
                     if (isCashTable) {
                         val (netP, _) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
@@ -323,10 +331,10 @@ fun SnakesLaddersScreen(
             ) { Text(status, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
 
             val paletteSets = listOf(
-                listOf(Color(0xFFFEF3C7), Color(0xFFDCFCE7), Color(0xFFDBEAFE), Color(0xFFFCE7F3)), // Jungle
-                listOf(Color(0xFFFEF9C3), Color(0xFFFDE68A), Color(0xFFFFEDD5), Color(0xFFFEF3C7)), // Royal Gold
-                listOf(Color(0xFFE0F2FE), Color(0xFFCFFAFE), Color(0xFFDBEAFE), Color(0xFFE0E7FF)), // Ocean
-                listOf(Color(0xFF1E1B4B), Color(0xFF312E81), Color(0xFF1E293B), Color(0xFF0F172A))  // Neon
+                listOf(Color(0xFFFEF3C7), Color(0xFFDCFCE7), Color(0xFFDBEAFE), Color(0xFFFCE7F3)),
+                listOf(Color(0xFFFEF9C3), Color(0xFFFDE68A), Color(0xFFFFEDD5), Color(0xFFFEF3C7)),
+                listOf(Color(0xFFE0F2FE), Color(0xFFCFFAFE), Color(0xFFDBEAFE), Color(0xFFE0E7FF)),
+                listOf(Color(0xFF1E1B4B), Color(0xFF312E81), Color(0xFF1E293B), Color(0xFF0F172A))
             )
             val tileColors = paletteSets[themeIdx]
             val numColor = if (themeIdx == 3) android.graphics.Color.parseColor("#E0E7FF") else android.graphics.Color.parseColor("#1E293B")
@@ -365,7 +373,6 @@ fun SnakesLaddersScreen(
                         drawContext.canvas.nativeCanvas.drawText("$n", left + cell * 0.09f, top + cell * 0.34f, textPaint)
                     }
 
-                    // Wooden Ladders
                     ladders.forEach { (start, end) ->
                         val p1 = tileCenter(start)
                         val p2 = tileCenter(end)
@@ -383,7 +390,6 @@ fun SnakesLaddersScreen(
                         }
                     }
 
-                    // Detailed Winding Snakes with Eyes
                     snakes.forEach { (head, tail) ->
                         val p1 = tileCenter(head)
                         val p2 = tileCenter(tail)
@@ -399,7 +405,6 @@ fun SnakesLaddersScreen(
                         drawCircle(Color.White, cell * 0.06f, Offset(p1.x + cell * 0.07f, p1.y - cell * 0.06f))
                     }
 
-                    // Render 2P–6P Tokens
                     for (i in 0 until playerCount) {
                         val c = tileCenter(positions[i])
                         val shiftX = ((i % 3) - 1) * cell * 0.16f
@@ -409,7 +414,6 @@ fun SnakesLaddersScreen(
                 }
             }
 
-            // Player Chips + Dice
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     (0 until playerCount).chunked(3).forEach { rowIds ->
@@ -447,13 +451,47 @@ fun SnakesLaddersScreen(
         }
 
         if (winner != null) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)), contentAlignment = Alignment.Center) {
-                RoyalModalPanel(title = "🏆 $winner WINS!", ribbonRed = true, modifier = Modifier.padding(24.dp)) {
-                    Text("Earned Free Coins! 🪙", color = LudoPalette.GoldText, fontWeight = FontWeight.ExtraBold)
+            val (netPrize, _) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
+                contentAlignment = Alignment.Center
+            ) {
+                RoyalModalPanel(title = "🏆 $winner WINS!", ribbonRed = !winnerIsMe, modifier = Modifier.padding(24.dp)) {
+                    Text(
+                        when {
+                            isCashTable && winnerIsMe -> "💵 Won ${RmgWalletMath.formatInr(netPrize)} Withdrawable Cash!"
+                            isCashTable -> "Entry ₹$cashStake — Better luck next match!"
+                            winnerIsMe -> "Earned Free Coins! 🪙"
+                            else -> "Great match! Try again!"
+                        },
+                        color = LudoPalette.GoldText,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        RoyalGreenPillButton("PLAY AGAIN", { resetGame() }, modifier = Modifier.weight(1f))
-                        RoyalBluePillButton("HOME", onBack, modifier = Modifier.weight(1f))
+                        RoyalGreenPillButton(
+                            text = if (isCashTable) "PLAY AGAIN (₹$cashStake)" else "PLAY AGAIN",
+                            onClick = {
+                                if (isCashTable) {
+                                    val split = onCashEntry(cashStake.toDouble())
+                                    if (!split.ok) {
+                                        onShowToast(split.error)
+                                        inSetup = true
+                                        onOpenWallet()
+                                        return@RoyalGreenPillButton
+                                    }
+                                }
+                                resetGame()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        RoyalBluePillButton("HOME", {
+                            activeRollJob?.cancel()
+                            onBack()
+                        }, modifier = Modifier.weight(1f))
                     }
                 }
             }

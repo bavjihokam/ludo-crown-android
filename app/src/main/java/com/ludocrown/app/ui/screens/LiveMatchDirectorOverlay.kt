@@ -44,22 +44,27 @@ fun LiveMatchDirectorPanel(
     onCommand: (AdminMatchCommand) -> Unit,
     onClose: (() -> Unit)? = null
 ) {
+    if (match.players.isEmpty()) return
+
     var diceSelectedSeat by remember { mutableIntStateOf(0) }
     var repeatLock by remember { mutableStateOf(false) }
 
     var selectedSeat by remember { mutableIntStateOf(0) }
     var selectedTokenId by remember { mutableIntStateOf(0) }
 
-    val safeDiceSeat = diceSelectedSeat.coerceIn(0, match.players.lastIndex.coerceAtLeast(0))
+    val safeDiceSeat = diceSelectedSeat.coerceIn(0, match.players.lastIndex)
     val dicePlayer = match.players[safeDiceSeat]
     val armedDiceForColor = queuedDiceBySeat[safeDiceSeat] ?: 0
 
-    val safeSeat = selectedSeat.coerceIn(0, match.players.lastIndex.coerceAtLeast(0))
+    val safeSeat = selectedSeat.coerceIn(0, match.players.lastIndex)
     val currentPlayer = match.players[safeSeat]
-    val currentToken = currentPlayer.tokens.firstOrNull { it.id == selectedTokenId } ?: currentPlayer.tokens.first()
+    val currentToken = currentPlayer.tokens.firstOrNull { it.id == selectedTokenId }
+        ?: currentPlayer.tokens.firstOrNull()
+        ?: return
     var sliderVal by remember(safeSeat, selectedTokenId, currentToken.progress) {
         mutableFloatStateOf(currentToken.progress.toFloat())
     }
+    val turnPlayer = match.players.getOrNull(match.currentTurnSeat) ?: match.players.first()
 
     RoyalModalPanel(
         title = "🛡️ LIVE MATCH DIRECTOR",
@@ -91,7 +96,7 @@ fun LiveMatchDirectorPanel(
                         fontSize = 11.sp
                     )
                     Text(
-                        "Turn: ${match.players[match.currentTurnSeat].color.displayName} (${match.players[match.currentTurnSeat].name})",
+                        "Turn: ${turnPlayer.color.displayName} (${turnPlayer.name})",
                         color = Color.White,
                         fontSize = 11.sp
                     )

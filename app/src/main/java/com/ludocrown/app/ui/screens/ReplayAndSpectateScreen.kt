@@ -31,7 +31,10 @@ import com.ludocrown.app.network.CloudMultiplayerManager
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.round
+import kotlin.math.sin
 
 /**
  * 100% REAL Live Match Spectate Arena + REAL Side-Betting + Past Match Replay!
@@ -61,39 +64,59 @@ fun ReplayAndSpectateScreen(
     var selectedRoomKey by remember { mutableStateOf("") }
     var cheerBurst by remember { mutableStateOf<String?>(null) }
 
-    // Poll MongoDB for real currently PLAYING rooms every 3s when in Live Spectate mode
+    // Poll MongoDB for real currently PLAYING & recently FINISHED rooms every 3s when in Live Spectate mode
+    // (including FINISHED rooms kept for 60s on server so spectators catch MATCH_OVER and settle side-bets!)
     LaunchedEffect(isLiveSpectate) {
         if (!isLiveSpectate) return@LaunchedEffect
         cloudManager.ensureConnected()
         while (true) {
-            dbApi.fetchActiveRooms(status = "PLAYING") { rooms, _ ->
-                dbLiveRooms = rooms.filter { it.liveSnapshot != null && it.liveSnapshot.active }
+            dbApi.fetchActiveRooms(status = null) { rooms, _ ->
+                dbLiveRooms = rooms.filter {
+                    (it.status == "PLAYING" || it.status == "FINISHED") && it.liveSnapshot != null
+                }
             }
             delay(3000)
         }
     }
 
+    // Live Side-Betting State (preserved across room switches so unsettled tickets are never dropped!)
+    var selectedBetColor by remember { mutableStateOf(LudoColor.BLUE) }
+    var selectedBetStake by remember { mutableIntStateOf(50) }
+    val activeTickets = remember { mutableStateListOf<SideBetTicket>() }
+
     // Merge real live snapshots from MQTT (instant) + MongoDB (persisted)
-    val realLiveMatches: Map<String, LiveMatchSnapshot> = remember(cloudState.liveSpectateMatches, dbLiveRooms) {
+    val realLiveMatches: Map<String, LiveMatchSnapshot> = remember(cloudState.liveSpectateMatches, dbLiveRooms, activeTickets.size) {
         val merged = LinkedHashMap<String, LiveMatchSnapshot>()
+        val ticketRooms = activeTickets.filter { !it.settled }.map { it.roomCode }.toSet()
         dbLiveRooms.forEach { r ->
-            r.liveSnapshot?.let { snap -> if (snap.active) merged[r.roomCode] = snap }
+            r.liveSnapshot?.let { snap ->
+                if (snap.active || snap.phase == "MATCH_OVER" || r.roomCode in ticketRooms) {
+                    merged[r.roomCode] = snap
+                }
+            }
         }
         cloudState.liveSpectateMatches.forEach { (k, snap) ->
-            if (snap.active) merged[k] = snap
+            if (snap.active || snap.phase == "MATCH_OVER" || k in ticketRooms) {
+                merged[k] = snap
+            }
         }
         merged
     }
 
     val activeSnap: LiveMatchSnapshot? = remember(realLiveMatches, selectedRoomKey) {
-        realLiveMatches[selectedRoomKey] ?: realLiveMatches.values.firstOrNull()
+        realLiveMatches[selectedRoomKey]
+            ?: realLiveMatches.values.firstOrNull { it.active && it.phase != "MATCH_OVER" }
+            ?: realLiveMatches.values.firstOrNull()
     }
 
-    // Live Side-Betting State (for REAL live matches only!)
-    var selectedBetColor by remember { mutableStateOf(LudoColor.BLUE) }
-    var selectedBetStake by remember { mutableIntStateOf(50) }
-    val activeTickets = remember(activeSnap?.roomCode) { mutableStateListOf<SideBetTicket>() }
-    var settledRoomKey by remember { mutableStateOf("") }
+    // Auto-sync selectedBetColor so it always matches a player present in the currently viewed match!
+    LaunchedEffect(activeSnap?.roomCode, activeSnap?.players) {
+        val players = activeSnap?.players ?: return@LaunchedEffect
+        if (players.isNotEmpty() && players.none { it.colorName == selectedBetColor.name }) {
+            val firstCol = LudoColor.entries.firstOrNull { it.name == players.first().colorName }
+            if (firstCol != null) selectedBetColor = firstCol
+        }
+    }
 
     // Dynamic Real-Time Odds computed from REAL players' live token progress
     val colorOdds: Map<LudoColor, Double> = remember(activeSnap) {
@@ -113,31 +136,35 @@ fun ReplayAndSpectateScreen(
         }
     }
 
-    // Auto-settle real side-bet tickets when the real watched match reaches MATCH_OVER!
-    LaunchedEffect(activeSnap?.phase, activeSnap?.roomCode) {
-        val snap = activeSnap ?: return@LaunchedEffect
-        if (snap.phase == "MATCH_OVER" && activeTickets.isNotEmpty() && settledRoomKey != snap.roomCode) {
-            settledRoomKey = snap.roomCode
-            val winColName = snap.players.firstOrNull { it.finishedRank == 1 }?.colorName
-            var totalWon = 0.0
-            activeTickets.forEachIndexed { idx, tk ->
-                val won = tk.color.name.equals(winColName, ignoreCase = true)
-                activeTickets[idx] = tk.copy(settled = true, won = won)
-                if (won) {
-                    val rake = round(tk.potentialPayout * (adminConfig.platformRakePercent / 100.0) * 100.0) / 100.0
-                    totalWon += tk.potentialPayout
-                    onSettleSideBetWin(tk.potentialPayout, rake, tk.stakeInr, tk.color.displayName, tk.odds)
-                } else {
-                    onSettleSideBetLoss(tk.stakeInr, tk.color.displayName)
+    // Auto-settle real side-bet tickets for ANY tracked match that reaches MATCH_OVER!
+    LaunchedEffect(realLiveMatches) {
+        if (activeTickets.none { !it.settled }) return@LaunchedEffect
+        realLiveMatches.forEach { (rc, snap) ->
+            if (snap.phase == "MATCH_OVER") {
+                val unsettledForRoom = activeTickets.withIndex().filter { !it.value.settled && it.value.roomCode == rc }
+                if (unsettledForRoom.isNotEmpty()) {
+                    val winColName = snap.players.firstOrNull { it.finishedRank == 1 }?.colorName
+                    var totalWon = 0.0
+                    unsettledForRoom.forEach { (idx, tk) ->
+                        val won = winColName != null && tk.color.name.equals(winColName, ignoreCase = true)
+                        activeTickets[idx] = tk.copy(settled = true, won = won)
+                        if (won) {
+                            val rake = round(tk.potentialPayout * (adminConfig.platformRakePercent / 100.0) * 100.0) / 100.0
+                            totalWon += tk.potentialPayout
+                            onSettleSideBetWin(tk.potentialPayout, rake, tk.stakeInr, tk.color.displayName, tk.odds)
+                        } else {
+                            onSettleSideBetLoss(tk.stakeInr, tk.color.displayName)
+                        }
+                    }
+                    if (totalWon > 0) {
+                        sound.playVictory()
+                        cheerBurst = "💰 WON ${RmgWalletMath.formatInr(totalWon)}!"
+                        onShowToast("🎉 LIVE SIDE-BET WON! +${RmgWalletMath.formatInr(totalWon)} credited to Winnings!")
+                    } else {
+                        sound.playCapture()
+                        onShowToast("Winner was ${winColName ?: "opponent"} — Better luck on the next live match!")
+                    }
                 }
-            }
-            if (totalWon > 0) {
-                sound.playVictory()
-                cheerBurst = "💰 WON ${RmgWalletMath.formatInr(totalWon)}!"
-                onShowToast("🎉 LIVE SIDE-BET WON! +${RmgWalletMath.formatInr(totalWon)} credited to Winnings!")
-            } else {
-                sound.playCapture()
-                onShowToast("Winner was $winColName — Better luck on the next live match!")
             }
         }
     }
@@ -188,9 +215,11 @@ fun ReplayAndSpectateScreen(
                         .background(Color(0xFF15803D))
                         .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
                         .clickable {
-                            dbApi.fetchActiveRooms(status = "PLAYING") { rooms, _ ->
-                                dbLiveRooms = rooms.filter { it.liveSnapshot != null && it.liveSnapshot.active }
-                                onShowToast("🔄 Found ${realLiveMatches.size} real live matches")
+                            dbApi.fetchActiveRooms(status = null) { rooms, _ ->
+                                dbLiveRooms = rooms.filter {
+                                    (it.status == "PLAYING" || it.status == "FINISHED") && it.liveSnapshot != null
+                                }
+                                onShowToast("🔄 Synced ${dbLiveRooms.size} real matches")
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -301,8 +330,10 @@ fun ReplayAndSpectateScreen(
                     RoyalGreenPillButton("🎲 START A REAL MATCH", onStartRealMatch, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     RoyalBluePillButton("🔄 REFRESH LIVE FEED", {
-                        dbApi.fetchActiveRooms(status = "PLAYING") { rooms, _ ->
-                            dbLiveRooms = rooms.filter { it.liveSnapshot != null && it.liveSnapshot.active }
+                        dbApi.fetchActiveRooms(status = null) { rooms, _ ->
+                            dbLiveRooms = rooms.filter {
+                                (it.status == "PLAYING" || it.status == "FINISHED") && it.liveSnapshot != null
+                            }
                         }
                     }, modifier = Modifier.fillMaxWidth())
                 }
@@ -460,7 +491,8 @@ fun ReplayAndSpectateScreen(
                                         playerName = pName,
                                         stakeInr = selectedBetStake.toDouble(),
                                         odds = activeOdds,
-                                        potentialPayout = potWin
+                                        potentialPayout = potWin,
+                                        roomCode = activeSnap.roomCode
                                     )
                                 )
                                 sound.playCoinReward()
@@ -470,8 +502,9 @@ fun ReplayAndSpectateScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (activeTickets.isNotEmpty()) {
-                        activeTickets.forEach { tk ->
+                    val visibleTickets = activeTickets.filter { it.roomCode == activeSnap.roomCode || !it.settled }
+                    if (visibleTickets.isNotEmpty()) {
+                        visibleTickets.forEach { tk ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF071333)).padding(horizontal = 8.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -499,6 +532,71 @@ fun ReplayAndSpectateScreen(
 @Composable
 private fun RealSnapshotBoardCanvas(snap: LiveMatchSnapshot) {
     Canvas(modifier = Modifier.fillMaxSize()) {
+        val arms = snap.arms.coerceIn(4, 6)
+        if (arms > 4) {
+            // 5P / 6P Radial Polygon Live Board Renderer
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val radius = size.minDimension * 0.45f
+            val outerLen = arms * 13
+            val fin = snap.finishProgress.coerceAtLeast(outerLen + 4)
+            drawRect(Color(0xFF0B1C45))
+
+            // Draw outer ring track cells
+            for (g in 0 until outerLen) {
+                val angle = (2.0 * PI * g / outerLen) - PI / 2.0
+                val pt = Offset(cx + (radius * 0.80f * cos(angle)).toFloat(), cy + (radius * 0.80f * sin(angle)).toFloat())
+                val isStart = g % 13 == 0
+                val isStar = g % 13 == 8
+                val col = if (isStart) LudoColor.entries[g / 13 % LudoColor.entries.size].primary else Color.White
+                drawCircle(col, radius = size.minDimension * 0.025f, center = pt)
+                if (isStar) drawStarPath(pt, size.minDimension * 0.018f, Color(0xFF334155), strokeOnly = true)
+            }
+            // Draw home stretches + home yards per arm
+            for (arm in 0 until arms) {
+                val aCol = LudoColor.entries[arm % LudoColor.entries.size]
+                val armAngle = (2.0 * PI * (arm * 13) / outerLen) - PI / 2.0
+                val yardPt = Offset(cx + (radius * 0.96f * cos(armAngle + 0.18)).toFloat(), cy + (radius * 0.96f * sin(armAngle + 0.18)).toFloat())
+                drawCircle(aCol.primary, radius = size.minDimension * 0.065f, center = yardPt)
+                for (s in 1..5) {
+                    val frac = 0.72f - s * 0.105f
+                    val hp = Offset(cx + (radius * frac * cos(armAngle)).toFloat(), cy + (radius * frac * sin(armAngle)).toFloat())
+                    drawCircle(aCol.primary, radius = size.minDimension * 0.022f, center = hp)
+                }
+            }
+            drawCircle(LudoPalette.GoldGlow, radius = size.minDimension * 0.10f, center = Offset(cx, cy))
+
+            snap.players.forEach { p ->
+                val col = LudoColor.entries.firstOrNull { it.name == p.colorName } ?: LudoColor.BLUE
+                val armAngle = (2.0 * PI * (p.armIndex * 13) / outerLen) - PI / 2.0
+                p.tokenProgress.forEachIndexed { tId, prog ->
+                    val pos = when {
+                        prog < 0 -> {
+                            val dx = if (tId % 2 == 0) -0.025f else 0.025f
+                            val dy = if (tId < 2) -0.025f else 0.025f
+                            Offset(
+                                cx + (radius * 0.96f * cos(armAngle + 0.18)).toFloat() + size.minDimension * dx,
+                                cy + (radius * 0.96f * sin(armAngle + 0.18)).toFloat() + size.minDimension * dy
+                            )
+                        }
+                        prog >= fin -> Offset(cx + (radius * 0.04f * cos(armAngle)).toFloat(), cy + (radius * 0.04f * sin(armAngle)).toFloat())
+                        prog > outerLen - 2 -> {
+                            val step = (prog - (outerLen - 2)).coerceIn(1, 5)
+                            val frac = 0.72f - step * 0.105f
+                            Offset(cx + (radius * frac * cos(armAngle)).toFloat(), cy + (radius * frac * sin(armAngle)).toFloat())
+                        }
+                        else -> {
+                            val gIdx = (p.armIndex * 13 + prog) % outerLen
+                            val angle = (2.0 * PI * gIdx / outerLen) - PI / 2.0
+                            Offset(cx + (radius * 0.80f * cos(angle)).toFloat(), cy + (radius * 0.80f * sin(angle)).toFloat())
+                        }
+                    }
+                    drawLudoTokenShape(pos, size.minDimension * 0.032f, col, "pin")
+                }
+            }
+            return@Canvas
+        }
+
         val cell = size.width / 15f
         val gridCol = Color(0xFF1F2937)
         drawRect(Color.White)

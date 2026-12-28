@@ -35,6 +35,7 @@ fun TournamentScreen(
     cashCupEntryInr: Int,
     onToggleCashCup: (Boolean) -> Unit,
     onSelectCashEntry: (Int) -> Unit,
+    onRefreshWallet: () -> Unit = {},
     onPlayRound: (GameLaunchConfig) -> Unit,
     onEnterScheduledRoom: (roomCode: String) -> Unit,
     onResetTournament: () -> Unit,
@@ -45,6 +46,7 @@ fun TournamentScreen(
     val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
     var showLiveScheduled by remember { mutableStateOf(true) }
     var liveCups by remember { mutableStateOf<List<ScheduledTournamentItem>>(emptyList()) }
+    var joinBusyId by remember { mutableStateOf<String?>(null) }
     fun reloadCups() {
         dbApi.fetchScheduledTournamentsMongo(myPlayerId) { liveCups = it }
     }
@@ -156,12 +158,27 @@ fun TournamentScreen(
                                             onEnterScheduledRoom(cup.roomCode)
                                         }, modifier = Modifier.fillMaxWidth())
                                     } else {
+                                        val registeringThis = joinBusyId == cup.tournamentId
                                         RoyalGreenPillButton(
-                                            text = if (cup.isCash) "💵 REGISTER NOW (₹${cup.entryInr})" else "🎟️ REGISTER FREE",
+                                            text = when {
+                                                registeringThis -> "⏳ REGISTERING..."
+                                                cup.isCash -> "💵 REGISTER NOW (₹${cup.entryInr})"
+                                                else -> "🎟️ REGISTER FREE"
+                                            },
+                                            enabled = joinBusyId == null,
                                             onClick = {
+                                                if (cup.isCash && !adminConfig.rmgEnabled) {
+                                                    onShowToast("🚧 Cash Tournaments are currently paused by Admin.")
+                                                    return@RoyalGreenPillButton
+                                                }
+                                                joinBusyId = cup.tournamentId
                                                 dbApi.joinScheduledTournamentMongo(cup.tournamentId, myPlayerId, profile.name) { ok, msg, _ ->
+                                                    joinBusyId = null
                                                     onShowToast(msg)
-                                                    if (ok) reloadCups()
+                                                    if (ok) {
+                                                        onRefreshWallet()
+                                                        reloadCups()
+                                                    }
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()

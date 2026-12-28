@@ -6,10 +6,13 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,15 +25,16 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Real LAN Wi-Fi/Hotspot Multiplayer & Live Voice Chat Engine:
- * - Zero paid servers required! Host device opens TCP room port (47821) + UDP voice port (47822).
- * - Friends on same Wi-Fi/Hotspot connect with Host IP or Room Code to sync dice, moves, chat & voice!
- * - Also supports seamless Solo/Bot fill if playing alone.
+ * - Host opens TCP room port (47821) + UDP voice port (47822).
+ * - Proper socket/AudioTrack cleanup & Main-thread callback dispatch.
  */
 data class RoomNetworkState(
     val isHost: Boolean = false,
@@ -46,16 +50,23 @@ data class RoomNetworkState(
 
 class LanMultiplayerManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(RoomNetworkState(localIp = detectLocalIp()))
     val state: StateFlow<RoomNetworkState> = _state.asStateFlow()
 
-    private var serverSocket: ServerSocket? = null
-    private var clientSockets = mutableListOf<Socket>()
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var voiceUdpSocket: DatagramSocket? = null
+    private val clientSockets = CopyOnWriteArrayList<Socket>()
     private var voiceJob: Job? = null
     private var voiceRxJob: Job? = null
-    private var remotePeerHost: String? = null
+    @Volatile private var remotePeerHost: String? = null
 
     var onRemoteCommand: ((String) -> Unit)? = null
+
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else mainHandler.post(block)
+    }
 
     fun detectLocalIp(): String {
         return try {
@@ -94,11 +105,16 @@ class LanMultiplayerManager {
             connectedPeers = listOf(hostName),
             statusMessage = "Hosting Room $roomCode on $ip:47821"
         )
+        startVoiceReceiver()
         scope.launch {
             try {
-                serverSocket = ServerSocket(47821)
-                while (isActive) {
-                    val sock = serverSocket?.accept() ?: break
+                val srv = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(47821))
+                }
+                serverSocket = srv
+                while (isActive && !srv.isClosed) {
+                    val sock = srv.accept()
                     remotePeerHost = sock.inetAddress.hostAddress
                     clientSockets.add(sock)
                     listenSocket(sock)
@@ -110,29 +126,35 @@ class LanMultiplayerManager {
 
     fun joinRoom(hostIp: String, playerName: String, onResult: (Boolean, String) -> Unit) {
         stopAll()
+        val cleanIp = hostIp.trim()
         scope.launch {
             try {
-                val sock = Socket(hostIp.trim(), 47821)
-                remotePeerHost = hostIp.trim()
+                val sock = Socket()
+                sock.connect(InetSocketAddress(cleanIp, 47821), 5000)
+                remotePeerHost = cleanIp
                 clientSockets.add(sock)
                 sendRaw(sock, "JOIN:$playerName")
                 _state.value = _state.value.copy(
                     isHost = false,
                     isConnected = true,
-                    statusMessage = "Connected to $hostIp"
+                    statusMessage = "Connected to $cleanIp"
                 )
+                startVoiceReceiver()
                 listenSocket(sock)
-                onResult(true, "Joined room at $hostIp!")
+                onMain { onResult(true, "Joined room at $cleanIp!") }
             } catch (e: Exception) {
-                onResult(false, "Could not reach $hostIp (${e.message ?: "offline"})")
+                onMain { onResult(false, "Could not reach $cleanIp (${e.message ?: "offline"})") }
             }
         }
     }
 
     fun broadcastCommand(cmd: String) {
         scope.launch {
-            val copy = clientSockets.toList()
-            for (s in copy) {
+            for (s in clientSockets) {
+                if (s.isClosed) {
+                    clientSockets.remove(s)
+                    continue
+                }
                 sendRaw(s, cmd)
             }
         }
@@ -150,7 +172,7 @@ class LanMultiplayerManager {
         scope.launch {
             try {
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-                while (isActive) {
+                while (isActive && !socket.isClosed) {
                     val line = reader.readLine() ?: break
                     if (line.startsWith("JOIN:")) {
                         val name = line.removePrefix("JOIN:")
@@ -158,10 +180,13 @@ class LanMultiplayerManager {
                             connectedPeers = (_state.value.connectedPeers + name).distinct()
                         )
                     } else {
-                        onRemoteCommand?.invoke(line)
+                        onMain { onRemoteCommand?.invoke(line) }
                     }
                 }
             } catch (_: Exception) {
+            } finally {
+                clientSockets.remove(socket)
+                try { socket.close() } catch (_: Exception) {}
             }
         }
     }
@@ -192,6 +217,10 @@ class LanMultiplayerManager {
                     AudioFormat.ENCODING_PCM_16BIT,
                     minBuf
                 )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    _state.value = _state.value.copy(micEnabled = false, voiceAmplitude = 0f)
+                    return@launch
+                }
                 udp = DatagramSocket()
                 val buf = ByteArray(640)
                 recorder.startRecording()
@@ -199,11 +228,12 @@ class LanMultiplayerManager {
                     val read = recorder.read(buf, 0, buf.size)
                     if (read > 0) {
                         var sum = 0L
-                        for (i in 0 until read step 2) {
+                        val evenRead = read - (read % 2)
+                        for (i in 0 until evenRead step 2) {
                             val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort()
                             sum += kotlin.math.abs(sample.toInt())
                         }
-                        val amp = (sum.toFloat() / (read / 2) / 14000f).coerceIn(0f, 1f)
+                        val amp = if (evenRead > 0) (sum.toFloat() / (evenRead / 2) / 14000f).coerceIn(0f, 1f) else 0f
                         _state.value = _state.value.copy(voiceAmplitude = amp)
 
                         val host = remotePeerHost
@@ -216,12 +246,9 @@ class LanMultiplayerManager {
             } catch (_: Exception) {
                 _state.value = _state.value.copy(micEnabled = false, voiceAmplitude = 0f)
             } finally {
-                try {
-                    recorder?.stop()
-                    recorder?.release()
-                    udp?.close()
-                } catch (_: Exception) {
-                }
+                try { recorder?.stop() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
+                try { udp?.close() } catch (_: Exception) {}
             }
         }
     }
@@ -237,7 +264,11 @@ class LanMultiplayerManager {
             var udp: DatagramSocket? = null
             var track: AudioTrack? = null
             try {
-                udp = DatagramSocket(47822)
+                udp = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(47822))
+                }
+                voiceUdpSocket = udp
                 val minBuf = AudioTrack.getMinBufferSize(
                     rate,
                     AudioFormat.CHANNEL_OUT_MONO,
@@ -260,23 +291,22 @@ class LanMultiplayerManager {
                     .setBufferSizeInBytes(minBuf)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
+                if (track.state != AudioTrack.STATE_INITIALIZED) return@launch
                 track.play()
                 val buf = ByteArray(1024)
-                while (isActive) {
+                while (isActive && !udp.isClosed) {
                     val pkt = DatagramPacket(buf, buf.size)
                     udp.receive(pkt)
-                    if (_state.value.speakerEnabled) {
+                    if (_state.value.speakerEnabled && pkt.length > 0) {
                         track.write(pkt.data, 0, pkt.length)
                     }
                 }
             } catch (_: Exception) {
             } finally {
-                try {
-                    track?.stop()
-                    track?.release()
-                    udp?.close()
-                } catch (_: Exception) {
-                }
+                if (voiceUdpSocket === udp) voiceUdpSocket = null
+                try { track?.stop() } catch (_: Exception) {}
+                try { track?.release() } catch (_: Exception) {}
+                try { udp?.close() } catch (_: Exception) {}
             }
         }
     }
@@ -284,10 +314,21 @@ class LanMultiplayerManager {
     fun stopAll() {
         voiceJob?.cancel()
         voiceRxJob?.cancel()
+        // Close UDP socket first to unblock udp.receive() cleanly and release port 47822 + AudioTrack
+        try { voiceUdpSocket?.close() } catch (_: Exception) {}
+        voiceUdpSocket = null
         try { serverSocket?.close() } catch (_: Exception) {}
-        clientSockets.forEach { try { it.close() } catch (_: Exception) {} }
-        clientSockets.clear()
         serverSocket = null
+        for (s in clientSockets) {
+            try { s.close() } catch (_: Exception) {}
+        }
+        clientSockets.clear()
+        remotePeerHost = null
         _state.value = _state.value.copy(isConnected = false, micEnabled = false, voiceAmplitude = 0f)
+    }
+
+    fun release() {
+        stopAll()
+        scope.cancel()
     }
 }

@@ -76,6 +76,16 @@ fun CashArenaScreen(
     var mySeatIndex by remember { mutableIntStateOf(0) }
     var waitSecs by remember { mutableIntStateOf(0) }
     var openCashTables by remember { mutableStateOf<List<ActiveRoomInfo>>(emptyList()) }
+    var actionBusy by remember { mutableStateOf(false) }
+    var launchedRoomCode by remember { mutableStateOf("") }
+
+    fun launchCashOnce(room: ActiveRoomInfo, seatIdx: Int) {
+        if (launchedRoomCode == room.roomCode) return
+        launchedRoomCode = room.roomCode
+        waitingRoom = null
+        actionBusy = false
+        onStartCashLudoMatch(room.toGameLaunchConfig(playerId, seatIdx))
+    }
 
     val rakePct = adminConfig.platformRakePercent
     val bonusPct = adminConfig.bonusUsablePercent
@@ -92,19 +102,28 @@ fun CashArenaScreen(
     // Active Real Cash Waiting Room Polling Loop
     if (waitingRoom != null) {
         val room = waitingRoom!!
+        var explicitlyLeft by remember(room.roomCode) { mutableStateOf(false) }
+        DisposableEffect(room.roomCode) {
+            onDispose {
+                if (launchedRoomCode != room.roomCode) {
+                    cloudManager.leaveRoomChannel(room.roomCode)
+                    if (!explicitlyLeft) {
+                        dbApi.leaveRoom(room.roomCode, playerId)
+                    }
+                }
+            }
+        }
         LaunchedEffect(room.roomCode) {
             cloudManager.joinRoomChannel(room.roomCode, profile.name)
             waitSecs = 0
-            while (waitingRoom != null) {
+            while (waitingRoom != null && launchedRoomCode != room.roomCode) {
                 delay(2000)
                 waitSecs += 2
                 dbApi.pollRoomByCode(room.roomCode) { updated ->
-                    if (updated != null) {
+                    if (updated != null && launchedRoomCode != updated.roomCode) {
                         waitingRoom = updated
                         if (updated.status == "PLAYING" && updated.players.size >= 2) {
-                            val cfg = updated.toGameLaunchConfig(playerId, mySeatIndex)
-                            waitingRoom = null
-                            onStartCashLudoMatch(cfg)
+                            launchCashOnce(updated, mySeatIndex)
                         }
                     }
                 }
@@ -167,6 +186,7 @@ fun CashArenaScreen(
                         RoyalBluePillButton(
                             text = "🤖 Play vs Cash Bot (Admin Enabled)",
                             onClick = {
+                                explicitlyLeft = true
                                 dbApi.leaveRoom(room.roomCode, playerId)
                                 val seats = (0 until room.maxPlayers).map { i ->
                                     PlayerSeatConfig(LudoColor.entries[i], if (i == 0) profile.name else "AI Cash Bot $i", isBot = i != 0)
@@ -198,6 +218,7 @@ fun CashArenaScreen(
                         fontWeight = FontWeight.Black,
                         fontSize = 12.sp,
                         modifier = Modifier.clickable {
+                            explicitlyLeft = true
                             dbApi.leaveRoom(room.roomCode, playerId)
                             waitingRoom = null
                         }
@@ -209,6 +230,7 @@ fun CashArenaScreen(
     }
 
     fun queueCashTable(entryInr: Int, players: Int, variant: LudoRuleVariant, twoWinners: Boolean) {
+        if (actionBusy) return
         if (!adminConfig.rmgEnabled) {
             onShowToast("🚧 Real Money Cash Tables are currently paused by Admin.")
             return
@@ -220,6 +242,7 @@ fun CashArenaScreen(
             return
         }
         val (netPrize, rake) = RmgWalletMath.computePrizeAndRake(entryInr.toDouble(), players, rakePct)
+        actionBusy = true
         dbApi.matchmakeRoom(
             mode = "CASH",
             variant = variant.name,
@@ -233,10 +256,11 @@ fun CashArenaScreen(
             cashRakeInr = rake,
             twoWinnersSplit = twoWinners
         ) { ok, room, seatIdx, err ->
+            actionBusy = false
             if (ok && room != null) {
                 mySeatIndex = seatIdx
                 if (room.status == "PLAYING" && room.players.size >= 2) {
-                    onStartCashLudoMatch(room.toGameLaunchConfig(playerId, seatIdx))
+                    launchCashOnce(room, seatIdx)
                 } else {
                     waitingRoom = room
                 }
@@ -361,20 +385,28 @@ fun CashArenaScreen(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFF16A34A))
-                                                .clickable {
+                                                .background(if (actionBusy) Color(0xFF475569) else Color(0xFF16A34A))
+                                                .clickable(enabled = !actionBusy) {
+                                                    if (!adminConfig.rmgEnabled) {
+                                                        onShowToast("🚧 Real Money Cash Tables are currently paused by Admin.")
+                                                        return@clickable
+                                                    }
                                                     val split = RmgWalletMath.computeEntrySplit(profile, open.cashEntryInr, bonusPct)
                                                     if (!split.ok) { onShowToast(split.error); onOpenWallet() }
-                                                    else dbApi.joinPrivateRoom(open.roomCode, playerId, profile.name) { ok, joined, seatIdx, err ->
-                                                        if (ok && joined != null) {
-                                                            mySeatIndex = seatIdx
-                                                            if (joined.status == "PLAYING") onStartCashLudoMatch(joined.toGameLaunchConfig(playerId, seatIdx))
-                                                            else waitingRoom = joined
-                                                        } else onShowToast(err)
+                                                    else {
+                                                        actionBusy = true
+                                                        dbApi.joinPrivateRoom(open.roomCode, playerId, profile.name) { ok, joined, seatIdx, err ->
+                                                            actionBusy = false
+                                                            if (ok && joined != null) {
+                                                                mySeatIndex = seatIdx
+                                                                if (joined.status == "PLAYING" && joined.players.size >= 2) launchCashOnce(joined, seatIdx)
+                                                                else waitingRoom = joined
+                                                            } else onShowToast(err.ifBlank { "Unable to join room" })
+                                                        }
                                                     }
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 6.dp)
-                                        ) { Text("JOIN NOW", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                                        ) { Text(if (actionBusy) "..." else "JOIN NOW", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
                                     }
                                 }
                             }
@@ -545,12 +577,23 @@ fun CashArenaScreen(
                                 )
 
                                 RoyalGreenPillButton(
-                                    text = "🚀 CREATE PRIVATE CASH ROOM (₹$privateEntry)",
+                                    text = if (actionBusy) "⏳ CREATING ROOM..." else "🚀 CREATE PRIVATE CASH ROOM (₹$privateEntry)",
+                                    enabled = !actionBusy,
                                     onClick = {
+                                        if (!adminConfig.rmgEnabled) {
+                                            onShowToast("🚧 Real Money Cash Tables are currently paused by Admin.")
+                                            return@RoyalGreenPillButton
+                                        }
+                                        val cleanCode = privateRoomCode.filter(Char::isLetterOrDigit).uppercase()
+                                        if (cleanCode.length < 4) {
+                                            onShowToast("Room Code must be at least 4 characters")
+                                            return@RoyalGreenPillButton
+                                        }
                                         val split = RmgWalletMath.computeEntrySplit(profile, privateEntry.toDouble(), bonusPct)
                                         if (!split.ok) { onShowToast(split.error); onOpenWallet(); return@RoyalGreenPillButton }
+                                        actionBusy = true
                                         dbApi.createPrivateRoom(
-                                            roomCode = privateRoomCode,
+                                            roomCode = cleanCode,
                                             playerId = playerId,
                                             playerName = profile.name,
                                             maxPlayers = privatePlayers,
@@ -559,8 +602,9 @@ fun CashArenaScreen(
                                             cashPrizePoolInr = netPrize,
                                             cashRakeInr = rake
                                         ) { ok, room, err ->
+                                            actionBusy = false
                                             if (ok && room != null) { mySeatIndex = 0; waitingRoom = room }
-                                            else onShowToast(err)
+                                            else onShowToast(err.ifBlank { "Unable to create cash room" })
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -581,26 +625,43 @@ fun CashArenaScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 RoyalGreenPillButton(
-                                    text = "🌐 JOIN REAL CASH ROOM",
+                                    text = if (actionBusy) "⏳ CHECKING ROOM..." else "🌐 JOIN REAL CASH ROOM",
+                                    enabled = !actionBusy,
                                     onClick = {
+                                        if (!adminConfig.rmgEnabled) {
+                                            onShowToast("🚧 Real Money Cash Tables are currently paused by Admin.")
+                                            return@RoyalGreenPillButton
+                                        }
                                         if (joinPrivateCode.length < 4) {
                                             onShowToast("Enter a valid Room Code")
                                             return@RoyalGreenPillButton
                                         }
-                                        dbApi.joinPrivateRoom(joinPrivateCode, playerId, profile.name) { ok, room, seatIdx, err ->
-                                            if (ok && room != null) {
-                                                val split = RmgWalletMath.computeEntrySplit(profile, room.cashEntryInr, bonusPct)
-                                                if (!split.ok) {
-                                                    dbApi.leaveRoom(room.roomCode, playerId)
-                                                    onShowToast(split.error)
+                                        // Poll room FIRST to verify wallet balance BEFORE joining so host's room is never flipped to PLAYING by an underfunded joiner!
+                                        actionBusy = true
+                                        dbApi.pollRoomByCode(joinPrivateCode) { polled ->
+                                            if (polled == null) {
+                                                actionBusy = false
+                                                onShowToast("Cash Room '$joinPrivateCode' not found or expired")
+                                                return@pollRoomByCode
+                                            }
+                                            if (polled.isCashMatch && polled.cashEntryInr > 0.0) {
+                                                val preSplit = RmgWalletMath.computeEntrySplit(profile, polled.cashEntryInr, bonusPct)
+                                                if (!preSplit.ok) {
+                                                    actionBusy = false
+                                                    onShowToast(preSplit.error)
                                                     onOpenWallet()
-                                                } else {
-                                                    mySeatIndex = seatIdx
-                                                    if (room.status == "PLAYING") onStartCashLudoMatch(room.toGameLaunchConfig(playerId, seatIdx))
-                                                    else waitingRoom = room
+                                                    return@pollRoomByCode
                                                 }
-                                            } else {
-                                                onShowToast(err)
+                                            }
+                                            dbApi.joinPrivateRoom(joinPrivateCode, playerId, profile.name) { ok, room, seatIdx, err ->
+                                                actionBusy = false
+                                                if (ok && room != null) {
+                                                    mySeatIndex = seatIdx
+                                                    if (room.status == "PLAYING" && room.players.size >= 2) launchCashOnce(room, seatIdx)
+                                                    else waitingRoom = room
+                                                } else {
+                                                    onShowToast(err.ifBlank { "Unable to join cash room" })
+                                                }
                                             }
                                         }
                                     },

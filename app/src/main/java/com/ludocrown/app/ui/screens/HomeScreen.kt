@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ludocrown.app.data.AdminLiveConfig
 import com.ludocrown.app.data.AppStrings
 import com.ludocrown.app.data.LiveLobbyCounts
 import com.ludocrown.app.data.PlayerProfile
@@ -29,11 +30,13 @@ import com.ludocrown.app.data.RmgWalletMath
 import com.ludocrown.app.ui.components.LudoCrownHeroLogo
 import com.ludocrown.app.ui.components.LudoModeCard
 import com.ludocrown.app.ui.components.OutlinedArcadeText
+import com.ludocrown.app.ui.components.formatCoins
 import com.ludocrown.app.ui.theme.LudoPalette
 
 @Composable
 fun HomeLobbyContent(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig = AdminLiveConfig(),
     liveCounts: LiveLobbyCounts = LiveLobbyCounts(),
     onOnlineClick: () -> Unit,
     onTeamUpClick: () -> Unit,
@@ -89,14 +92,15 @@ fun HomeLobbyContent(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val starterInr = if (adminConfig.flashSale50Active) (adminConfig.starterPackInr / 2).coerceAtLeast(1) else adminConfig.starterPackInr
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .scale(pulse)
                         .clickable(onClick = onStarterOfferClick)
                 ) {
-                    OutlinedArcadeText("₹25", fontSize = 15.sp, color = LudoPalette.GoldText)
-                    OutlinedArcadeText("Only", fontSize = 9.sp, color = Color.White)
+                    OutlinedArcadeText("₹$starterInr", fontSize = 15.sp, color = LudoPalette.GoldText)
+                    OutlinedArcadeText(if (adminConfig.flashSale50Active) "50% OFF" else "Only", fontSize = 9.sp, color = Color.White)
                 }
                 RailCircleBadge(
                     emoji = "👑",
@@ -307,18 +311,19 @@ fun HomeLobbyContent(
 
         Spacer(Modifier.height(6.dp))
 
-        // Row 4: FREE AD x5 (+1000) | SEASON 29 CLAIM | SPIN WHEEL
-        Box(
+        // Row 4: FREE AD | SEASON 29 CLAIM | SPIN WHEEL (Responsive Row so zero overlap on narrow 360dp phones!)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 2.dp)
+                .padding(bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
                     .clickable(onClick = onFreeCoinsAdClick)
-                    .padding(4.dp)
+                    .padding(2.dp)
             ) {
                 OutlinedArcadeText(t("free"), fontSize = 10.sp, color = LudoPalette.GoldText)
                 Box(
@@ -331,21 +336,22 @@ fun HomeLobbyContent(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("🎬 AD", color = Color(0xFFFCA5A5), fontSize = 9.sp, fontWeight = FontWeight.Black)
-                        Text("+1000", color = LudoPalette.GoldText, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        Text("+${formatCoins(adminConfig.rewardedAdCoinPayout)}", color = LudoPalette.GoldText, fontSize = 10.sp, fontWeight = FontWeight.Black, maxLines = 1)
                     }
                 }
             }
 
             Row(
                 modifier = Modifier
-                    .align(Alignment.Center)
+                    .weight(1f)
                     .shadow(8.dp, RoundedCornerShape(14.dp))
                     .clip(RoundedCornerShape(14.dp))
                     .background(Brush.horizontalGradient(listOf(Color(0xFFFDE047), Color(0xFFF59E0B), Color(0xFFFDE047))))
                     .border(2.5.dp, Color(0xFFFEF08A), RoundedCornerShape(14.dp))
                     .clickable(onClick = onSeasonClaimClick)
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
                 Box(
                     modifier = Modifier
@@ -360,21 +366,21 @@ fun HomeLobbyContent(
                         Text("29", color = LudoPalette.GoldText, fontSize = 15.sp, fontWeight = FontWeight.Black)
                     }
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = t("claim"),
                     color = Color(0xFF7C2D12),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Black
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
                 )
             }
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
                     .clickable(onClick = onSpinWheelClick)
-                    .padding(4.dp)
+                    .padding(2.dp)
             ) {
                 Box(
                     modifier = Modifier

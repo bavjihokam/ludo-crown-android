@@ -40,7 +40,7 @@ fun AuthGateScreen(
     profile: PlayerProfile,
     deviceId: String,
     dbApi: CloudDatabaseApi,
-    onAuthSuccess: (playerObj: JSONObject, authToken: String, message: String) -> Unit,
+    onAuthSuccess: (playerObj: JSONObject, authToken: String, message: String, appliedGrantIds: List<String>) -> Unit,
     onContinueAsGuest: () -> Unit
 ) {
     var mode by remember { mutableStateOf(AuthTabMode.LOGIN) }
@@ -83,7 +83,6 @@ fun AuthGateScreen(
                 },
                 ribbonRed = true
             ) {
-                // 3-Mode Tab Bar
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     AuthTabMode.entries.forEach { t ->
                         val sel = mode == t
@@ -158,27 +157,29 @@ fun AuthGateScreen(
                         statusMsg = ""
                         isError = false
                         if (mode == AuthTabMode.FORGOT) {
-                            dbApi.forgotPasswordMongo(identifier.trim(), securityAnswer.trim(), password.trim()) { ok, msg, tok, plObj ->
+                            dbApi.forgotPasswordMongo(identifier.trim(), securityAnswer.trim(), password.trim()) { ok, msg, tok, plObj, gids ->
                                 busy = false
                                 statusMsg = msg
                                 isError = !ok
-                                if (ok && plObj != null) onAuthSuccess(plObj, tok, msg)
+                                if (ok && plObj != null) onAuthSuccess(plObj, tok, msg, gids)
                             }
                         } else {
+                            // Only pass oldPlayerId when migrating a true Guest account (NEVER a registered account!)
+                            val guestId = if (profile.linkedEmail.isBlank()) profile.name else ""
                             dbApi.authAccount(
                                 action = if (mode == AuthTabMode.REGISTER) "REGISTER" else "LOGIN",
                                 identifier = identifier.trim(),
                                 password = password.trim(),
                                 name = displayName.trim(),
                                 deviceId = deviceId,
-                                oldPlayerId = profile.linkedEmail.ifBlank { profile.name },
+                                oldPlayerId = guestId,
                                 profile = profile,
                                 securityAnswer = securityAnswer.trim()
-                            ) { ok, msg, tok, plObj ->
+                            ) { ok, msg, tok, plObj, gids ->
                                 busy = false
                                 statusMsg = msg
                                 isError = !ok
-                                if (ok && plObj != null) onAuthSuccess(plObj, tok, msg)
+                                if (ok && plObj != null) onAuthSuccess(plObj, tok, msg, gids)
                             }
                         }
                     },

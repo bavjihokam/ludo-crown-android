@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,7 +63,7 @@ fun SettingsModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.74f))
-            .clickable(enabled = false) {}
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
     ) {
         Column(
             modifier = Modifier
@@ -107,11 +108,15 @@ fun SettingsModal(
 
                 Spacer(Modifier.height(10.dp))
                 RoyalGreenPillButton(
-                    text = "📲 INVITE FRIENDS (+1,000 FREE 🪙)",
+                    text = "📲 SHARE APP & REFERRAL CODE",
                     onClick = {
+                        val ref = profile.referralCode.ifBlank { "CROWN2026" }
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "Play Ludo Crown with me! 🎲👑 Free Classic, Rush, 5P, 6P, Snakes & Ladders!")
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "Play Ludo Crown with me! 🎲👑\nUse my Referral Code: $ref in ₹ Wallet → Refer & Earn for Instant Bonus Cash!\nClassic, Rush, Supreme, Turbo 24M, 5P/6P, Snakes & Ladders!"
+                            )
                         }
                         context.startActivity(Intent.createChooser(intent, "Share Ludo Crown"))
                     },
@@ -169,7 +174,8 @@ fun ProfileModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.76f)),
+            .background(Color.Black.copy(alpha = 0.76f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
@@ -252,7 +258,8 @@ fun RulesGuideModal(onDismiss: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.76f)),
+            .background(Color.Black.copy(alpha = 0.76f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
@@ -309,7 +316,8 @@ fun FreeRewardsShowcaseModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.76f)),
+            .background(Color.Black.copy(alpha = 0.76f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
@@ -343,7 +351,8 @@ fun MatchHistoryModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.76f)),
+            .background(Color.Black.copy(alpha = 0.76f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(

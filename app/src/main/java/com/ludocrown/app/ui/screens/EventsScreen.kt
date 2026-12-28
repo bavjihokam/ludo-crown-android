@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -310,6 +311,7 @@ private fun EventBannerCard(
 fun SpinWheelModal(
     freeSpinsLeft: Int,
     sound: SoundEngine,
+    onConsumeSpin: () -> Boolean,
     onRewardWon: (coins: Int, diamonds: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -322,7 +324,8 @@ fun SpinWheelModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f)),
+            .background(Color.Black.copy(alpha = 0.78f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
@@ -389,8 +392,9 @@ fun SpinWheelModal(
                 text = if (spinning) "SPINNING..." else "🎰 SPIN FREE ($freeSpinsLeft left)",
                 enabled = !spinning && freeSpinsLeft > 0,
                 onClick = {
+                    if (spinning || !onConsumeSpin()) return@RoyalGreenPillButton
+                    spinning = true
                     scope.launch {
-                        spinning = true
                         sound.playSpinTick()
                         val chosenIdx = Random.nextInt(slices.size)
                         val sweep = 360f / slices.size

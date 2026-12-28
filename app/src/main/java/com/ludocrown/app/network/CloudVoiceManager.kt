@@ -9,8 +9,10 @@ import android.media.MediaRecorder
 import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,11 +22,8 @@ import kotlin.math.abs
 
 /**
  * Cross-Network 4G/5G Live Voice Chat Engine (Works across Jio 5G <-> Airtel 4G <-> Wi-Fi globally!):
- * - Captures 8kHz Mono PCM via Android AudioRecord
- * - Compresses 16-bit PCM -> 8-bit mu-law (2x compression, ~3.2 KB per 400ms voice frame)
- * - Streams Base64 voice frames over CloudMultiplayerManager TLS WebSocket topic `ludocrown/v3/voice/{channel}`
- * - Decodes & plays incoming remote voice frames in real time via Android AudioTrack
- * - Zero paid Agora/TURN servers needed!
+ * - Synchronized single AudioTrack on serial playback dispatcher (no track leaks or concurrent writes)
+ * - Strict channel topic filtering + clean unsubscribe on stopAll()
  */
 data class CloudVoiceState(
     val channelId: String = "",
@@ -34,24 +33,41 @@ data class CloudVoiceState(
     val activeSpeakerName: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val playbackDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val _state = MutableStateFlow(CloudVoiceState())
     val state: StateFlow<CloudVoiceState> = _state.asStateFlow()
 
+    private val trackLock = Any()
     private var recordJob: Job? = null
     private var audioTrack: AudioTrack? = null
+    @Volatile private var stopped = false
     private val sampleRate = 8000
 
     fun joinVoiceChannel(channelId: String) {
-        _state.value = _state.value.copy(channelId = channelId)
+        val clean = channelId.trim()
+        if (clean.isEmpty()) return
+        val prev = _state.value.channelId
+        if (prev.isNotBlank() && prev != clean) {
+            cloud.unsubscribeTopic("ludocrown/v3/voice/$prev")
+        }
+        stopped = false
+        _state.value = _state.value.copy(channelId = clean)
         cloud.ensureConnected()
-        cloud.subscribeTopic("ludocrown/v3/voice/$channelId")
-        initAudioTrack()
+        cloud.subscribeTopic("ludocrown/v3/voice/$clean")
+        scope.launch(playbackDispatcher) {
+            synchronized(trackLock) {
+                if (!stopped) initAudioTrackLocked()
+            }
+        }
     }
 
-    fun handleIncomingVoicePayload(payload: String) {
-        if (!_state.value.speakerOn) return
+    fun handleIncomingVoicePayload(topic: String, payload: String) {
+        if (stopped || !_state.value.speakerOn) return
+        val activeChannel = _state.value.channelId
+        if (activeChannel.isBlank() || !topic.endsWith("/$activeChannel")) return
         if (!payload.startsWith("VOICE|")) return
         val body = payload.removePrefix("VOICE|")
         val sep = body.indexOf(':')
@@ -59,12 +75,16 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
         val speakerName = body.substring(0, sep)
         val b64 = body.substring(sep + 1)
         _state.value = _state.value.copy(activeSpeakerName = speakerName)
-        scope.launch {
+        scope.launch(playbackDispatcher) {
+            if (stopped || !_state.value.speakerOn) return@launch
             try {
                 val muLaw = Base64.decode(b64, Base64.NO_WRAP)
                 val pcm = decodeMuLawToPcm16(muLaw)
-                initAudioTrack()
-                audioTrack?.write(pcm, 0, pcm.size)
+                synchronized(trackLock) {
+                    if (stopped || !_state.value.speakerOn) return@synchronized
+                    initAudioTrackLocked()
+                    audioTrack?.write(pcm, 0, pcm.size)
+                }
             } catch (_: Exception) {
             }
         }
@@ -78,6 +98,7 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
             _state.value = _state.value.copy(micLevel = 0f)
             return
         }
+        stopped = false
         val ch = _state.value.channelId.ifBlank { "global_adda" }
         cloud.ensureConnected()
         recordJob = scope.launch {
@@ -97,9 +118,13 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
                     AudioFormat.ENCODING_PCM_16BIT,
                     minBuf
                 )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    _state.value = _state.value.copy(micLive = false, micLevel = 0f)
+                    return@launch
+                }
                 val pcmBuf = ShortArray(frameSamples)
                 recorder.startRecording()
-                while (isActive && _state.value.micLive) {
+                while (isActive && _state.value.micLive && !stopped) {
                     val read = recorder.read(pcmBuf, 0, pcmBuf.size)
                     if (read > 0) {
                         var sum = 0L
@@ -108,7 +133,6 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
                         val level = (avg / 9000f).coerceIn(0f, 1f)
                         _state.value = _state.value.copy(micLevel = level)
 
-                        // Simple noise gate: only transmit when speaking above background hum
                         if (avg > 380f) {
                             val muLaw = encodePcm16ToMuLaw(pcmBuf, read)
                             val b64 = Base64.encodeToString(muLaw, Base64.NO_WRAP)
@@ -119,11 +143,8 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
             } catch (_: Exception) {
                 _state.value = _state.value.copy(micLive = false, micLevel = 0f)
             } finally {
-                try {
-                    recorder?.stop()
-                    recorder?.release()
-                } catch (_: Exception) {
-                }
+                try { recorder?.stop() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
             }
         }
     }
@@ -132,7 +153,7 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
         _state.value = _state.value.copy(speakerOn = enabled)
     }
 
-    private fun initAudioTrack() {
+    private fun initAudioTrackLocked() {
         if (audioTrack != null) return
         try {
             val minBuf = AudioTrack.getMinBufferSize(
@@ -140,7 +161,7 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(4800)
-            audioTrack = AudioTrack.Builder()
+            val created = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -157,20 +178,34 @@ class CloudVoiceManager(private val cloud: CloudMultiplayerManager) {
                 .setBufferSizeInBytes(minBuf)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-            audioTrack?.play()
+            if (created.state == AudioTrack.STATE_INITIALIZED) {
+                created.play()
+                audioTrack = created
+            } else {
+                try { created.release() } catch (_: Exception) {}
+            }
         } catch (_: Exception) {
         }
     }
 
     fun stopAll() {
+        stopped = true
         recordJob?.cancel()
-        _state.value = _state.value.copy(micLive = false, micLevel = 0f, activeSpeakerName = null)
-        try {
-            audioTrack?.stop()
-            audioTrack?.release()
-        } catch (_: Exception) {
+        val prevCh = _state.value.channelId
+        if (prevCh.isNotBlank()) {
+            cloud.unsubscribeTopic("ludocrown/v3/voice/$prevCh")
         }
-        audioTrack = null
+        _state.value = _state.value.copy(channelId = "", micLive = false, micLevel = 0f, activeSpeakerName = null)
+        synchronized(trackLock) {
+            try { audioTrack?.stop() } catch (_: Exception) {}
+            try { audioTrack?.release() } catch (_: Exception) {}
+            audioTrack = null
+        }
+    }
+
+    fun release() {
+        stopAll()
+        scope.cancel()
     }
 
     // Standard ITU-T G.711 mu-law codec (zero external libs!)

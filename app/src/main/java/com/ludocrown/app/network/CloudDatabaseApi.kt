@@ -1,11 +1,14 @@
 package com.ludocrown.app.network
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.google.gson.Gson
 import com.ludocrown.app.data.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +17,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -68,6 +72,7 @@ data class ServerWalletSync(
     val userCode: String = "",
     val vipTier: String = "BRONZE",
     val vipCashbackPct: Int = 0,
+    val dailyDepositLimitInr: Int = -1,
     val claimedGrants: List<PendingGrantItem> = emptyList()
 )
 
@@ -81,6 +86,7 @@ class CloudDatabaseApi(context: Context) {
     private val defaultProdUrl = "https://ludo-crown-admin.vercel.app"
     private val prefs = context.getSharedPreferences("ludo_crown_db_api", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val gson = Gson()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
@@ -96,10 +102,26 @@ class CloudDatabaseApi(context: Context) {
     val status: StateFlow<DbSyncStatus> = _status.asStateFlow()
 
     @Volatile private var sessionAuthToken: String = ""
+    @Volatile private var adminSessionToken: String = ""
+
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else mainHandler.post(block)
+    }
 
     fun setAuthToken(token: String) {
         sessionAuthToken = token.trim()
     }
+
+    fun setAdminToken(token: String) {
+        adminSessionToken = token.trim()
+    }
+
+    fun clearAdminToken() {
+        adminSessionToken = ""
+    }
+
+    fun hasAdminToken(): Boolean = adminSessionToken.isNotBlank()
 
     private fun Request.Builder.withBearer(): Request.Builder {
         val tok = sessionAuthToken
@@ -107,7 +129,43 @@ class CloudDatabaseApi(context: Context) {
         return this
     }
 
+    private fun Request.Builder.withAdminAuth(): Request.Builder {
+        val tok = adminSessionToken
+        if (tok.isNotBlank()) header("X-Admin-Token", tok)
+        return this
+    }
+
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    private fun parseJsonStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "")
+            if (s.isNotBlank()) list.add(s)
+        }
+        return list
+    }
+
+    private fun parseServerWalletFromPlayer(pl: JSONObject, fallback: PlayerProfile? = null): ServerWalletSync {
+        return ServerWalletSync(
+            coins = pl.optInt("coins", fallback?.coins ?: 2850),
+            diamonds = pl.optInt("diamonds", fallback?.diamonds ?: 150),
+            noAds = pl.optBoolean("noAds", fallback?.noAds ?: false),
+            kingPass = pl.optBoolean("kingPassActive", fallback?.kingPassActive ?: false),
+            cashDeposit = if (pl.has("cashDeposit")) pl.optDouble("cashDeposit", fallback?.cashDeposit ?: 0.0) else (fallback?.cashDeposit ?: 0.0),
+            cashWinnings = if (pl.has("cashWinnings")) pl.optDouble("cashWinnings", fallback?.cashWinnings ?: 0.0) else (fallback?.cashWinnings ?: 0.0),
+            cashBonus = if (pl.has("cashBonus")) pl.optDouble("cashBonus", fallback?.cashBonus ?: 0.0) else (fallback?.cashBonus ?: 0.0),
+            kycStatus = pl.optString("kycStatus", fallback?.kycStatus ?: "UNVERIFIED"),
+            referralCode = pl.optString("referralCode", fallback?.referralCode ?: "CROWN2026"),
+            banned = pl.optBoolean("banned", false),
+            muted = pl.optBoolean("muted", false),
+            userCode = pl.optString("userCode", fallback?.userCode ?: ""),
+            vipTier = pl.optString("vipTier", fallback?.vipTier ?: "BRONZE"),
+            vipCashbackPct = pl.optInt("vipCashbackPct", fallback?.vipCashbackPct ?: 0),
+            dailyDepositLimitInr = if (pl.has("dailyDepositLimitInr")) pl.optInt("dailyDepositLimitInr", -1) else -1
+        )
+    }
 
     fun setBaseUrl(url: String) {
         val clean = url.trim().trimEnd('/')
@@ -135,10 +193,39 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
+    fun verifyAdminPinInMongo(
+        pin: String,
+        onResult: (ok: Boolean, token: String, error: String) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply { put("pin", pin.trim()) }
+                val req = Request.Builder()
+                    .url("$base/api/admin/auth")
+                    .post(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        val tok = root.optString("adminToken", "")
+                        if (tok.isNotBlank()) setAdminToken(tok)
+                        onMain { onResult(true, tok, "") }
+                    } else {
+                        onMain { onResult(false, "", root.optString("error", "Invalid Admin PIN")) }
+                    }
+                }
+            } catch (_: Exception) {
+                onMain { onResult(false, "", "Internet required to verify Admin PIN") }
+            }
+        }
+    }
+
     fun syncPlayerToMongo(
         profile: PlayerProfile,
         appliedGrantIds: List<String> = emptyList(),
         deviceId: String = "",
+        explicitDepositLimit: Boolean = false,
         onAuthoritative: ((ServerWalletSync) -> Unit)? = null
     ) {
         val base = _status.value.apiBaseUrl
@@ -161,20 +248,20 @@ class CloudDatabaseApi(context: Context) {
                     put("equippedAvatarId", profile.equippedAvatarId)
                     put("noAds", profile.noAds)
                     put("kingPassActive", profile.kingPassActive)
-                    put("cashDeposit", profile.cashDeposit)
-                    put("cashWinnings", profile.cashWinnings)
-                    put("cashBonus", profile.cashBonus)
-                    put("kycStatus", profile.kycStatus)
                     put("referralCode", profile.referralCode)
-                    put("dailyDepositLimitInr", profile.dailyDepositLimitInr)
+                    if (explicitDepositLimit) {
+                        put("dailyDepositLimitInr", profile.dailyDepositLimitInr)
+                        put("explicitDepositLimit", true)
+                    }
                     if (appliedGrantIds.isNotEmpty()) {
-                        val arr = org.json.JSONArray()
+                        val arr = JSONArray()
                         appliedGrantIds.forEach { arr.put(it) }
                         put("alreadyAppliedGrantIds", arr)
                     }
                 }
                 val req = Request.Builder()
                     .url("$base/api/players/sync")
+                    .withBearer()
                     .header("Cache-Control", "no-cache")
                     .post(payload.toString().toRequestBody(jsonType))
                     .build()
@@ -202,25 +289,8 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             }
                         }
-                        onAuthoritative?.invoke(
-                            ServerWalletSync(
-                                coins = pl.optInt("coins", profile.coins),
-                                diamonds = pl.optInt("diamonds", profile.diamonds),
-                                noAds = pl.optBoolean("noAds", profile.noAds),
-                                kingPass = pl.optBoolean("kingPassActive", profile.kingPassActive),
-                                cashDeposit = if (pl.has("cashDeposit")) pl.optDouble("cashDeposit", profile.cashDeposit) else profile.cashDeposit,
-                                cashWinnings = if (pl.has("cashWinnings")) pl.optDouble("cashWinnings", profile.cashWinnings) else profile.cashWinnings,
-                                cashBonus = if (pl.has("cashBonus")) pl.optDouble("cashBonus", profile.cashBonus) else profile.cashBonus,
-                                kycStatus = pl.optString("kycStatus", profile.kycStatus),
-                                referralCode = pl.optString("referralCode", profile.referralCode),
-                                banned = pl.optBoolean("banned", false),
-                                muted = pl.optBoolean("muted", false),
-                                userCode = pl.optString("userCode", profile.userCode),
-                                vipTier = pl.optString("vipTier", profile.vipTier),
-                                vipCashbackPct = pl.optInt("vipCashbackPct", profile.vipCashbackPct),
-                                claimedGrants = claimed
-                            )
-                        )
+                        val sync = parseServerWalletFromPlayer(pl, profile).copy(claimedGrants = claimed)
+                        if (onAuthoritative != null) onMain { onAuthoritative(sync) }
                     }
                 }
             } catch (_: Exception) {
@@ -234,6 +304,7 @@ class CloudDatabaseApi(context: Context) {
             try {
                 val req = Request.Builder()
                     .url("$base/api/players?t=${System.currentTimeMillis()}")
+                    .withAdminAuth()
                     .header("Cache-Control", "no-cache")
                     .get()
                     .build()
@@ -267,7 +338,7 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             )
                         }
-                        onLoaded(list)
+                        onMain { onLoaded(list) }
                     }
                 }
             } catch (_: Exception) {
@@ -296,19 +367,20 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/players")
+                    .withAdminAuth()
                     .patch(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: "{}"
                     if (resp.isSuccessful) {
                         val gid = JSONObject(txt).optJSONObject("grant")?.optString("grantId", "") ?: ""
-                        onDone(true, gid)
+                        onMain { onDone(true, gid) }
                     } else {
-                        onDone(false, "")
+                        onMain { onDone(false, "") }
                     }
                 }
             } catch (_: Exception) {
-                onDone(false, "")
+                onMain { onDone(false, "") }
             }
         }
     }
@@ -355,11 +427,12 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/players")
+                    .withAdminAuth()
                     .patch(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: "{}"
-                    val root = JSONObject(txt)
+                    val root = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
                         val gid = root.optJSONObject("grant")?.optString("grantId", "") ?: ""
                         val o = root.optJSONObject("player")
@@ -386,13 +459,68 @@ class CloudDatabaseApi(context: Context) {
                                 kingPassActive = o.optBoolean("kingPassActive", false)
                             )
                         } else null
-                        onDone(true, gid, summary, "")
+                        onMain { onDone(true, gid, summary, "") }
                     } else {
-                        onDone(false, "", null, root.optString("error", "Failed to update wallet"))
+                        onMain { onDone(false, "", null, root.optString("error", "Failed to update wallet")) }
                     }
                 }
             } catch (e: Exception) {
-                onDone(false, "", null, e.message ?: "Network error")
+                onMain { onDone(false, "", null, e.message ?: "Network error") }
+            }
+        }
+    }
+
+    fun redeemPromoInMongo(
+        playerId: String,
+        code: String,
+        onResult: (ok: Boolean, coins: Int, diamonds: Int, grantId: String, msg: String) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("playerId", playerId)
+                    put("code", code.trim().uppercase())
+                }
+                val req = Request.Builder()
+                    .url("$base/api/promo/redeem")
+                    .withBearer()
+                    .post(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        val coins = root.optInt("coins", 0)
+                        val diamonds = root.optInt("diamonds", 0)
+                        val grantId = root.optString("grantId", "")
+                        onMain { onResult(true, coins, diamonds, grantId, "Promo redeemed! +$coins 🪙 +$diamonds 💎") }
+                    } else {
+                        onMain { onResult(false, 0, 0, "", root.optString("error", "Invalid or already redeemed promo")) }
+                    }
+                }
+            } catch (_: Exception) {
+                onMain { onResult(false, 0, 0, "", "Internet required to redeem promo code") }
+            }
+        }
+    }
+
+    fun addClubWarPointsInMongo(playerId: String, points: Int) {
+        if (playerId.isBlank() || points <= 0) return
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "ADD_WAR_POINTS")
+                    put("playerId", playerId)
+                    put("points", points)
+                }
+                val req = Request.Builder()
+                    .url("$base/api/clubs")
+                    .withBearer()
+                    .post(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) {
             }
         }
     }
@@ -413,7 +541,7 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val logArr = org.json.JSONArray()
+                val logArr = JSONArray()
                 moveLog.take(300).forEach { m ->
                     logArr.put(
                         JSONObject().apply {
@@ -446,6 +574,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/matches")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
@@ -481,6 +610,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/store/order")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
@@ -502,7 +632,7 @@ class CloudDatabaseApi(context: Context) {
                     if (resp.isSuccessful) {
                         val txt = resp.body?.string() ?: return@use
                         val cfgObj = JSONObject(txt).optJSONObject("config") ?: return@use
-                        onConfigJson(cfgObj.toString())
+                        onMain { onConfigJson(cfgObj.toString()) }
                     }
                 }
             } catch (_: Exception) {
@@ -519,21 +649,29 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
+                val cfgJsonObj = JSONObject(gson.toJson(cfg)).apply {
+                    remove("adminPin")
+                    put("rmgAllowTestTopup", false)
+                    optJSONArray("promoCodes")?.let { arr ->
+                        for (i in 0 until arr.length()) arr.optJSONObject(i)?.remove("redeemedByMe")
+                    }
+                }
                 val wrapper = JSONObject().apply {
-                    put("config", JSONObject(gson.toJson(cfg)))
+                    put("config", cfgJsonObj)
                     put("action", action)
                     put("details", details)
                     put("source", "ANDROID_ADMIN")
                 }
                 val req = Request.Builder()
                     .url("$base/api/admin/config")
+                    .withAdminAuth()
                     .post(wrapper.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful && onConfirmedJson != null) {
                         val txt = resp.body?.string() ?: return@use
                         val cfgObj = JSONObject(txt).optJSONObject("config") ?: return@use
-                        onConfirmedJson(cfgObj.toString())
+                        onMain { onConfirmedJson(cfgObj.toString()) }
                     }
                 }
             } catch (_: Exception) {
@@ -563,7 +701,7 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             )
                         }
-                        onLoaded(list)
+                        onMain { onLoaded(list) }
                     }
                 }
             } catch (_: Exception) {
@@ -571,7 +709,7 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    // ==================== REAL MONEY GAMING (RMG v5.0) MONGO APIs ====================
+    // ==================== REAL MONEY GAMING (RMG v7.3) MONGO APIs ====================
 
     fun submitDeposit(
         playerId: String,
@@ -579,7 +717,6 @@ class CloudDatabaseApi(context: Context) {
         amountInr: Int,
         utrNumber: String,
         upiApp: String,
-        isTestTopup: Boolean,
         onResult: (ok: Boolean, msg: String, autoApproved: Boolean, reqItem: DepositReqItem?) -> Unit
     ) {
         val base = _status.value.apiBaseUrl
@@ -589,12 +726,12 @@ class CloudDatabaseApi(context: Context) {
                     put("playerId", playerId)
                     put("playerName", playerName)
                     put("amountInr", amountInr)
-                    put("utrNumber", utrNumber)
+                    put("utrNumber", utrNumber.trim().uppercase())
                     put("upiApp", upiApp)
-                    put("isTestTopup", isTestTopup)
                 }
                 val req = Request.Builder()
                     .url("$base/api/rmg/deposits")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
@@ -603,38 +740,22 @@ class CloudDatabaseApi(context: Context) {
                         val root = JSONObject(txt)
                         val dep = root.optJSONObject("deposit")
                         val item = dep?.let { parseDeposit(it) }
-                        val approved = item?.status == "APPROVED" || isTestTopup
-                        onResult(true, if (approved) "⚡ ₹$amountInr Credited to Deposit Balance!" else "📥 Deposit ₹$amountInr submitted! Pending Admin Approval.", approved, item)
-                    } else if (resp.code == 404) {
-                        // Backend not yet redeployed to v5 — apply local fallback cleanly
-                        val localItem = DepositReqItem(
-                            reqId = "DEP${System.currentTimeMillis()}",
-                            playerId = playerId,
-                            playerName = playerName,
-                            amountInr = amountInr.toDouble(),
-                            utrNumber = if (isTestTopup) "TEST_LOCAL" else utrNumber,
-                            upiApp = upiApp,
-                            status = if (isTestTopup) "APPROVED" else "PENDING",
-                            createdAt = "Just now"
-                        )
-                        onResult(true, if (isTestTopup) "⚡ ₹$amountInr Credited (Local Test Mode)" else "📥 Deposit ₹$amountInr Queued Locally (Deploy v5 API to sync)", isTestTopup, localItem)
+                        val approved = item?.status == "APPROVED"
+                        onMain {
+                            onResult(
+                                true,
+                                if (approved) "⚡ ₹$amountInr Credited to Deposit Balance!" else "📥 Deposit ₹$amountInr submitted! Pending Admin Approval.",
+                                approved,
+                                item
+                            )
+                        }
                     } else {
                         val err = try { JSONObject(txt).optString("error", "Deposit failed") } catch (_: Exception) { "Deposit failed (${resp.code})" }
-                        onResult(false, err, false, null)
+                        onMain { onResult(false, err, false, null) }
                     }
                 }
             } catch (_: Exception) {
-                val localItem = DepositReqItem(
-                    reqId = "DEP${System.currentTimeMillis()}",
-                    playerId = playerId,
-                    playerName = playerName,
-                    amountInr = amountInr.toDouble(),
-                    utrNumber = if (isTestTopup) "TEST_LOCAL" else utrNumber,
-                    upiApp = upiApp,
-                    status = if (isTestTopup) "APPROVED" else "PENDING",
-                    createdAt = "Just now"
-                )
-                onResult(true, if (isTestTopup) "⚡ ₹$amountInr Credited (Offline Test Mode)" else "📥 Saved locally (Offline)", isTestTopup, localItem)
+                onMain { onResult(false, "Internet connection required to submit UPI deposit", false, null) }
             }
         }
     }
@@ -648,7 +769,7 @@ class CloudDatabaseApi(context: Context) {
         bankAccount: String,
         bankIfsc: String,
         accountHolder: String,
-        onResult: (ok: Boolean, msg: String, item: WithdrawReqItem?) -> Unit
+        onResult: (ok: Boolean, msg: String, item: WithdrawReqItem?, wallet: ServerWalletSync?) -> Unit
     ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
@@ -658,55 +779,30 @@ class CloudDatabaseApi(context: Context) {
                     put("playerName", playerName)
                     put("amountInr", amountInr)
                     put("method", method)
-                    put("upiId", upiId)
-                    put("bankAccount", bankAccount)
-                    put("bankIfsc", bankIfsc)
-                    put("accountHolder", accountHolder)
+                    put("upiId", upiId.trim())
+                    put("bankAccount", bankAccount.trim())
+                    put("bankIfsc", bankIfsc.trim().uppercase())
+                    put("accountHolder", accountHolder.trim())
                 }
                 val req = Request.Builder()
                     .url("$base/api/rmg/withdrawals")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: ""
                     if (resp.isSuccessful) {
-                        val w = JSONObject(txt).optJSONObject("withdrawal")?.let { parseWithdraw(it) }
-                        onResult(true, "💸 Withdrawal ₹$amountInr requested! Admin will transfer shortly.", w)
-                    } else if (resp.code == 404) {
-                        val local = WithdrawReqItem(
-                            reqId = "WDR${System.currentTimeMillis()}",
-                            playerId = playerId,
-                            playerName = playerName,
-                            amountInr = amountInr.toDouble(),
-                            method = method,
-                            upiId = upiId,
-                            bankAccount = bankAccount,
-                            bankIfsc = bankIfsc,
-                            accountHolder = accountHolder,
-                            status = "PENDING",
-                            createdAt = "Just now"
-                        )
-                        onResult(true, "💸 Withdrawal ₹$amountInr Queued Locally!", local)
+                        val root = JSONObject(txt)
+                        val w = root.optJSONObject("withdrawal")?.let { parseWithdraw(it) }
+                        val wallet = root.optJSONObject("player")?.let { parseServerWalletFromPlayer(it) }
+                        onMain { onResult(true, "💸 Withdrawal ₹$amountInr requested! Admin will transfer shortly.", w, wallet) }
                     } else {
                         val err = try { JSONObject(txt).optString("error", "Withdraw failed") } catch (_: Exception) { "Withdraw failed" }
-                        onResult(false, err, null)
+                        onMain { onResult(false, err, null, null) }
                     }
                 }
             } catch (_: Exception) {
-                val local = WithdrawReqItem(
-                    reqId = "WDR${System.currentTimeMillis()}",
-                    playerId = playerId,
-                    playerName = playerName,
-                    amountInr = amountInr.toDouble(),
-                    method = method,
-                    upiId = upiId,
-                    bankAccount = bankAccount,
-                    bankIfsc = bankIfsc,
-                    accountHolder = accountHolder,
-                    status = "PENDING",
-                    createdAt = "Just now"
-                )
-                onResult(true, "💸 Withdrawal ₹$amountInr Queued (Offline)", local)
+                onMain { onResult(false, "Internet connection required for withdrawal", null, null) }
             }
         }
     }
@@ -728,28 +824,29 @@ class CloudDatabaseApi(context: Context) {
                 val body = JSONObject().apply {
                     put("playerId", playerId)
                     put("playerName", playerName)
-                    put("fullName", fullName)
-                    put("panNumber", panNumber)
-                    put("aadhaarLast4", aadhaarLast4)
-                    put("upiId", upiId)
-                    put("bankAccount", bankAccount)
-                    put("ifscCode", ifscCode)
+                    put("fullName", fullName.trim())
+                    put("panNumber", panNumber.trim().uppercase())
+                    put("aadhaarLast4", aadhaarLast4.trim())
+                    put("upiId", upiId.trim())
+                    put("bankAccount", bankAccount.trim())
+                    put("ifscCode", ifscCode.trim().uppercase())
                 }
                 val req = Request.Builder()
                     .url("$base/api/rmg/kyc")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: ""
-                    if (resp.isSuccessful || resp.code == 404) {
-                        onResult(true, "🪪 KYC Submitted! Pending Super Admin Verification.")
+                    if (resp.isSuccessful) {
+                        onMain { onResult(true, "🪪 KYC Submitted! Pending Super Admin Verification.") }
                     } else {
                         val err = try { JSONObject(txt).optString("error", "KYC failed") } catch (_: Exception) { "KYC failed" }
-                        onResult(false, err)
+                        onMain { onResult(false, err) }
                     }
                 }
             } catch (_: Exception) {
-                onResult(true, "🪪 KYC Saved Locally (Pending Verification)")
+                onMain { onResult(false, "Internet connection required to submit KYC") }
             }
         }
     }
@@ -766,35 +863,26 @@ class CloudDatabaseApi(context: Context) {
             try {
                 val body = JSONObject().apply {
                     put("playerId", playerId)
-                    put("referralCode", code)
+                    put("referralCode", code.trim().uppercase())
                     if (deviceId.isNotBlank()) put("deviceId", deviceId)
                 }
                 val req = Request.Builder()
                     .url("$base/api/rmg/referral")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: ""
                     if (resp.isSuccessful) {
                         val b = JSONObject(txt).optDouble("bonusInr", defaultBonus.toDouble())
-                        onResult(true, "🎁 Referral Applied! +₹${b.toInt()} Bonus Cash credited!", b)
-                    } else if (resp.code == 404) {
-                        if (code.uppercase().startsWith("CROWN") || code.equals("ROYAL25", true)) {
-                            onResult(true, "🎁 Referral Applied! +₹$defaultBonus Bonus Cash!", defaultBonus.toDouble())
-                        } else {
-                            onResult(false, "Try CROWNVIP or a friend's CROWN code", 0.0)
-                        }
+                        onMain { onResult(true, "🎁 Referral Applied! +₹${b.toInt()} Bonus Cash credited!", b) }
                     } else {
                         val err = try { JSONObject(txt).optString("error", "Invalid code") } catch (_: Exception) { "Invalid code" }
-                        onResult(false, err, 0.0)
+                        onMain { onResult(false, err, 0.0) }
                     }
                 }
             } catch (_: Exception) {
-                if (code.uppercase().startsWith("CROWN") || code.equals("ROYAL25", true)) {
-                    onResult(true, "🎁 Referral Applied Locally! +₹$defaultBonus Bonus Cash!", defaultBonus.toDouble())
-                } else {
-                    onResult(false, "Try CROWNVIP or a friend's CROWN code", 0.0)
-                }
+                onMain { onResult(false, "Internet connection required to apply referral code", 0.0) }
             }
         }
     }
@@ -840,6 +928,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/rmg/ledger")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
@@ -865,40 +954,30 @@ class CloudDatabaseApi(context: Context) {
                 val txnList = mutableListOf<CashTxnItem>()
                 var walletSync: ServerWalletSync? = null
 
-                client.newCall(Request.Builder().url("$base/api/rmg/deposits?playerId=${enc(playerId)}").get().build()).execute().use { r ->
+                client.newCall(Request.Builder().url("$base/api/rmg/deposits?playerId=${enc(playerId)}").withBearer().get().build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val arr = JSONObject(r.body?.string() ?: "{}").optJSONArray("deposits")
                         if (arr != null) for (i in 0 until arr.length()) depList.add(parseDeposit(arr.getJSONObject(i)))
                     }
                 }
-                client.newCall(Request.Builder().url("$base/api/rmg/withdrawals?playerId=${enc(playerId)}").get().build()).execute().use { r ->
+                client.newCall(Request.Builder().url("$base/api/rmg/withdrawals?playerId=${enc(playerId)}").withBearer().get().build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val arr = JSONObject(r.body?.string() ?: "{}").optJSONArray("withdrawals")
                         if (arr != null) for (i in 0 until arr.length()) wdrList.add(parseWithdraw(arr.getJSONObject(i)))
                     }
                 }
-                client.newCall(Request.Builder().url("$base/api/rmg/ledger?playerId=${enc(playerId)}").get().build()).execute().use { r ->
+                client.newCall(Request.Builder().url("$base/api/rmg/ledger?playerId=${enc(playerId)}").withBearer().get().build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val root = JSONObject(r.body?.string() ?: "{}")
                         val arr = root.optJSONArray("transactions")
                         if (arr != null) for (i in 0 until arr.length()) txnList.add(parseTxn(arr.getJSONObject(i)))
                         val pl = root.optJSONObject("player")
                         if (pl != null) {
-                            walletSync = ServerWalletSync(
-                                coins = pl.optInt("coins", 2850),
-                                diamonds = pl.optInt("diamonds", 150),
-                                noAds = pl.optBoolean("noAds", false),
-                                kingPass = pl.optBoolean("kingPassActive", false),
-                                cashDeposit = pl.optDouble("cashDeposit", 0.0),
-                                cashWinnings = pl.optDouble("cashWinnings", 0.0),
-                                cashBonus = pl.optDouble("cashBonus", 50.0),
-                                kycStatus = pl.optString("kycStatus", "UNVERIFIED"),
-                                referralCode = pl.optString("referralCode", "CROWN2026")
-                            )
+                            walletSync = parseServerWalletFromPlayer(pl)
                         }
                     }
                 }
-                onLoaded(depList, wdrList, txnList, walletSync)
+                onMain { onLoaded(depList, wdrList, txnList, walletSync) }
             } catch (_: Exception) {
             }
         }
@@ -915,25 +994,25 @@ class CloudDatabaseApi(context: Context) {
                 val kycList = mutableListOf<KycReqItem>()
                 var kpis = RmgKpis()
 
-                client.newCall(Request.Builder().url("$base/api/rmg/deposits").get().build()).execute().use { r ->
+                client.newCall(Request.Builder().url("$base/api/rmg/deposits").withAdminAuth().get().build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val arr = JSONObject(r.body?.string() ?: "{}").optJSONArray("deposits")
                         if (arr != null) for (i in 0 until arr.length()) depList.add(parseDeposit(arr.getJSONObject(i)))
                     }
                 }
-                client.newCall(Request.Builder().url("$base/api/rmg/withdrawals").get().build()).execute().use { r ->
+                client.newCall(Request.Builder().url("$base/api/rmg/withdrawals").withAdminAuth().get().build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val arr = JSONObject(r.body?.string() ?: "{}").optJSONArray("withdrawals")
                         if (arr != null) for (i in 0 until arr.length()) wdrList.add(parseWithdraw(arr.getJSONObject(i)))
                     }
                 }
-                client.newCall(Request.Builder().url("$base/api/rmg/kyc").get().build()).execute().use { r ->
+                client.newCall(Request.Builder().url("$base/api/rmg/kyc").withAdminAuth().get().build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val arr = JSONObject(r.body?.string() ?: "{}").optJSONArray("kycs")
                         if (arr != null) for (i in 0 until arr.length()) kycList.add(parseKyc(arr.getJSONObject(i)))
                     }
                 }
-                client.newCall(Request.Builder().url("$base/api/rmg/ledger").get().build()).execute().use { r ->
+                client.newCall(Request.Builder().url("$base/api/rmg/ledger").withAdminAuth().get().build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val k = JSONObject(r.body?.string() ?: "{}").optJSONObject("kpis")
                         if (k != null) {
@@ -949,7 +1028,7 @@ class CloudDatabaseApi(context: Context) {
                         }
                     }
                 }
-                onLoaded(depList, wdrList, kycList, kpis)
+                onMain { onLoaded(depList, wdrList, kycList, kpis) }
             } catch (_: Exception) {
             }
         }
@@ -964,9 +1043,9 @@ class CloudDatabaseApi(context: Context) {
                     put("action", action)
                     put("source", "ANDROID_ADMIN")
                 }
-                val req = Request.Builder().url("$base/api/rmg/deposits").patch(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().use { onDone(it.isSuccessful) }
-            } catch (_: Exception) { onDone(false) }
+                val req = Request.Builder().url("$base/api/rmg/deposits").withAdminAuth().patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { val ok = it.isSuccessful; onMain { onDone(ok) } }
+            } catch (_: Exception) { onMain { onDone(false) } }
         }
     }
 
@@ -980,9 +1059,9 @@ class CloudDatabaseApi(context: Context) {
                     put("payoutUtr", payoutUtr)
                     put("source", "ANDROID_ADMIN")
                 }
-                val req = Request.Builder().url("$base/api/rmg/withdrawals").patch(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().use { onDone(it.isSuccessful) }
-            } catch (_: Exception) { onDone(false) }
+                val req = Request.Builder().url("$base/api/rmg/withdrawals").withAdminAuth().patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { val ok = it.isSuccessful; onMain { onDone(ok) } }
+            } catch (_: Exception) { onMain { onDone(false) } }
         }
     }
 
@@ -995,9 +1074,9 @@ class CloudDatabaseApi(context: Context) {
                     put("action", action)
                     put("source", "ANDROID_ADMIN")
                 }
-                val req = Request.Builder().url("$base/api/rmg/kyc").patch(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().use { onDone(it.isSuccessful) }
-            } catch (_: Exception) { onDone(false) }
+                val req = Request.Builder().url("$base/api/rmg/kyc").withAdminAuth().patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { val ok = it.isSuccessful; onMain { onDone(ok) } }
+            } catch (_: Exception) { onMain { onDone(false) } }
         }
     }
 
@@ -1053,7 +1132,7 @@ class CloudDatabaseApi(context: Context) {
         timeLabel = o.optString("createdAt", "").take(16).replace("T", " ")
     )
 
-    // ==================== REAL MULTI-DEVICE MULTIPLAYER ROOMS (v5.1) ====================
+    // ==================== REAL MULTI-DEVICE MULTIPLAYER ROOMS ====================
 
     fun fetchActiveRooms(
         mode: String? = null,
@@ -1089,7 +1168,7 @@ class CloudDatabaseApi(context: Context) {
                                 livePlayingMatches = lc.optInt("livePlayingMatches", 0)
                             )
                         } else LiveLobbyCounts()
-                        onLoaded(rooms, counts)
+                        onMain { onLoaded(rooms, counts) }
                     }
                 }
             } catch (_: Exception) {
@@ -1136,6 +1215,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/multiplayer/rooms")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().use { resp ->
@@ -1144,53 +1224,55 @@ class CloudDatabaseApi(context: Context) {
                         val root = JSONObject(txt)
                         val rObj = root.optJSONObject("room")
                         if (rObj != null) {
-                            onResult(true, parseActiveRoom(rObj), root.optInt("mySeatIndex", 0), "")
+                            val parsed = parseActiveRoom(rObj)
+                            val seat = root.optInt("mySeatIndex", 0)
+                            onMain { onResult(true, parsed, seat, "") }
                         } else {
-                            onResult(false, null, 0, "Invalid room response")
+                            onMain { onResult(false, null, 0, "Invalid room response") }
                         }
+                    } else if (isCashMatch) {
+                        val err = try { JSONObject(txt).optString("error", "Matchmaking unavailable") } catch (_: Exception) { "Matchmaking unavailable" }
+                        onMain { onResult(false, null, 0, err) }
                     } else {
-                        // Fallback P2P MQTT Waiting Room if v5.1 API not yet deployed
-                        val code = "${if (isCashMatch) "CSH" else "ONL"}${(100000..999999).random()}"
+                        val code = "ONL${(100000..999999).random()}"
                         val fallback = ActiveRoomInfo(
                             roomCode = code,
                             mode = mode,
                             variant = variant,
                             maxPlayers = maxPlayers,
                             isTeamUp = isTeamUp,
-                            isCashMatch = isCashMatch,
+                            isCashMatch = false,
                             entryFee = entryFee,
                             prizePool = prizePool,
-                            cashEntryInr = cashEntryInr,
-                            cashPrizePoolInr = cashPrizePoolInr,
-                            cashRakeInr = cashRakeInr,
                             twoWinnersSplit = twoWinnersSplit,
                             hostPlayerId = playerId,
                             status = "WAITING",
                             players = listOf(ActiveRoomPlayer(0, playerId, playerName, preferredColor, false, if (isTeamUp) 0 else -1))
                         )
-                        onResult(true, fallback, 0, "P2P_MQTT")
+                        onMain { onResult(true, fallback, 0, "P2P_MQTT") }
                     }
                 }
             } catch (_: Exception) {
-                val code = "${if (isCashMatch) "CSH" else "ONL"}${(100000..999999).random()}"
-                val fallback = ActiveRoomInfo(
-                    roomCode = code,
-                    mode = mode,
-                    variant = variant,
-                    maxPlayers = maxPlayers,
-                    isTeamUp = isTeamUp,
-                    isCashMatch = isCashMatch,
-                    entryFee = entryFee,
-                    prizePool = prizePool,
-                    cashEntryInr = cashEntryInr,
-                    cashPrizePoolInr = cashPrizePoolInr,
-                    cashRakeInr = cashRakeInr,
-                    twoWinnersSplit = twoWinnersSplit,
-                    hostPlayerId = playerId,
-                    status = "WAITING",
-                    players = listOf(ActiveRoomPlayer(0, playerId, playerName, preferredColor, false, if (isTeamUp) 0 else -1))
-                )
-                onResult(true, fallback, 0, "P2P_MQTT")
+                if (isCashMatch) {
+                    onMain { onResult(false, null, 0, "Internet connection required for Real Cash matchmaking") }
+                } else {
+                    val code = "ONL${(100000..999999).random()}"
+                    val fallback = ActiveRoomInfo(
+                        roomCode = code,
+                        mode = mode,
+                        variant = variant,
+                        maxPlayers = maxPlayers,
+                        isTeamUp = isTeamUp,
+                        isCashMatch = false,
+                        entryFee = entryFee,
+                        prizePool = prizePool,
+                        twoWinnersSplit = twoWinnersSplit,
+                        hostPlayerId = playerId,
+                        status = "WAITING",
+                        players = listOf(ActiveRoomPlayer(0, playerId, playerName, preferredColor, false, if (isTeamUp) 0 else -1))
+                    )
+                    onMain { onResult(true, fallback, 0, "P2P_MQTT") }
+                }
             }
         }
     }
@@ -1232,55 +1314,56 @@ class CloudDatabaseApi(context: Context) {
                     put("cashRakeInr", cashRakeInr)
                     put("voiceChatEnabled", voiceChatEnabled)
                 }
-                val req = Request.Builder().url("$base/api/multiplayer/rooms").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/multiplayer/rooms").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: ""
                     if (resp.isSuccessful) {
                         val rObj = JSONObject(txt).optJSONObject("room")
-                        if (rObj != null) onResult(true, parseActiveRoom(rObj), "")
-                        else onResult(false, null, "Failed to create room")
+                        if (rObj != null) onMain { onResult(true, parseActiveRoom(rObj), "") }
+                        else onMain { onResult(false, null, "Failed to create room") }
+                    } else if (isCashMatch || resp.code == 409) {
+                        val err = try { JSONObject(txt).optString("error", "Failed to create room") } catch (_: Exception) { "Failed to create room" }
+                        onMain { onResult(false, null, err) }
                     } else {
                         val fallback = ActiveRoomInfo(
                             roomCode = roomCode.uppercase(),
-                            mode = if (isCashMatch) "PRIVATE_CASH" else "FRIENDS",
+                            mode = "FRIENDS",
                             variant = variant,
                             boardShape = boardShape,
                             maxPlayers = maxPlayers,
                             isTeamUp = isTeamUp,
-                            isCashMatch = isCashMatch,
+                            isCashMatch = false,
                             entryFee = entryFee,
                             prizePool = prizePool,
-                            cashEntryInr = cashEntryInr,
-                            cashPrizePoolInr = cashPrizePoolInr,
-                            cashRakeInr = cashRakeInr,
                             voiceChatEnabled = voiceChatEnabled,
                             hostPlayerId = playerId,
                             status = "WAITING",
                             players = listOf(ActiveRoomPlayer(0, playerId, playerName, "BLUE", false, if (isTeamUp) 0 else -1))
                         )
-                        onResult(true, fallback, "P2P_MQTT")
+                        onMain { onResult(true, fallback, "P2P_MQTT") }
                     }
                 }
             } catch (_: Exception) {
-                val fallback = ActiveRoomInfo(
-                    roomCode = roomCode.uppercase(),
-                    mode = if (isCashMatch) "PRIVATE_CASH" else "FRIENDS",
-                    variant = variant,
-                    boardShape = boardShape,
-                    maxPlayers = maxPlayers,
-                    isTeamUp = isTeamUp,
-                    isCashMatch = isCashMatch,
-                    entryFee = entryFee,
-                    prizePool = prizePool,
-                    cashEntryInr = cashEntryInr,
-                    cashPrizePoolInr = cashPrizePoolInr,
-                    cashRakeInr = cashRakeInr,
-                    voiceChatEnabled = voiceChatEnabled,
-                    hostPlayerId = playerId,
-                    status = "WAITING",
-                    players = listOf(ActiveRoomPlayer(0, playerId, playerName, "BLUE", false, if (isTeamUp) 0 else -1))
-                )
-                onResult(true, fallback, "P2P_MQTT")
+                if (isCashMatch) {
+                    onMain { onResult(false, null, "Internet connection required for Real Cash rooms") }
+                } else {
+                    val fallback = ActiveRoomInfo(
+                        roomCode = roomCode.uppercase(),
+                        mode = "FRIENDS",
+                        variant = variant,
+                        boardShape = boardShape,
+                        maxPlayers = maxPlayers,
+                        isTeamUp = isTeamUp,
+                        isCashMatch = false,
+                        entryFee = entryFee,
+                        prizePool = prizePool,
+                        voiceChatEnabled = voiceChatEnabled,
+                        hostPlayerId = playerId,
+                        status = "WAITING",
+                        players = listOf(ActiveRoomPlayer(0, playerId, playerName, "BLUE", false, if (isTeamUp) 0 else -1))
+                    )
+                    onMain { onResult(true, fallback, "P2P_MQTT") }
+                }
             }
         }
     }
@@ -1300,64 +1383,63 @@ class CloudDatabaseApi(context: Context) {
                     put("playerId", playerId)
                     put("playerName", playerName)
                 }
-                val req = Request.Builder().url("$base/api/multiplayer/rooms").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/multiplayer/rooms").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: ""
                     if (resp.isSuccessful) {
                         val root = JSONObject(txt)
                         val rObj = root.optJSONObject("room")
-                        if (rObj != null) onResult(true, parseActiveRoom(rObj), root.optInt("mySeatIndex", 1), "")
-                        else onResult(false, null, 0, "Room not found")
-                    } else if (resp.code == 404 && !txt.contains("Room ")) {
-                        // Backend not yet deployed to v5.1 — fallback to P2P MQTT join
-                        val fallback = ActiveRoomInfo(
-                            roomCode = roomCode.trim().uppercase(),
-                            mode = "FRIENDS",
-                            maxPlayers = 4,
-                            status = "WAITING",
-                            players = listOf(
-                                ActiveRoomPlayer(0, "Host", "Host", "BLUE", false),
-                                ActiveRoomPlayer(1, playerId, playerName, "RED", false)
-                            )
-                        )
-                        onResult(true, fallback, 1, "P2P_MQTT")
+                        if (rObj != null) {
+                            val parsed = parseActiveRoom(rObj)
+                            val seat = root.optInt("mySeatIndex", 1)
+                            onMain { onResult(true, parsed, seat, "") }
+                        } else {
+                            onMain { onResult(false, null, 0, "Room not found") }
+                        }
                     } else {
                         val err = try { JSONObject(txt).optString("error", "Could not join room") } catch (_: Exception) { "Room not found" }
-                        onResult(false, null, 0, err)
+                        onMain { onResult(false, null, 0, err) }
                     }
                 }
             } catch (_: Exception) {
-                onResult(false, null, 0, "Network error — check internet connection")
+                onMain { onResult(false, null, 0, "Network error — check internet connection") }
             }
         }
     }
 
-    fun startPrivateRoom(roomCode: String, onResult: (ok: Boolean, room: ActiveRoomInfo?, error: String) -> Unit) {
+    fun startPrivateRoom(
+        roomCode: String,
+        playerId: String = "",
+        onResult: (ok: Boolean, room: ActiveRoomInfo?, error: String) -> Unit
+    ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
                 val body = JSONObject().apply {
                     put("action", "START_ROOM")
                     put("roomCode", roomCode.trim().uppercase())
+                    if (playerId.isNotBlank()) put("playerId", playerId)
                 }
-                val req = Request.Builder().url("$base/api/multiplayer/rooms").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/multiplayer/rooms").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: ""
                     if (resp.isSuccessful) {
                         val rObj = JSONObject(txt).optJSONObject("room")
-                        onResult(true, rObj?.let { parseActiveRoom(it) }, "")
+                        val parsed = rObj?.let { parseActiveRoom(it) }
+                        onMain { onResult(true, parsed, "") }
                     } else {
                         val err = try { JSONObject(txt).optString("error", "Cannot start") } catch (_: Exception) { "Cannot start" }
-                        onResult(false, null, err)
+                        onMain { onResult(false, null, err) }
                     }
                 }
             } catch (_: Exception) {
-                onResult(false, null, "Offline")
+                onMain { onResult(false, null, "Offline") }
             }
         }
     }
 
     fun leaveRoom(roomCode: String, playerId: String) {
+        if (roomCode.isBlank()) return
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -1366,7 +1448,7 @@ class CloudDatabaseApi(context: Context) {
                     put("roomCode", roomCode.trim().uppercase())
                     put("playerId", playerId)
                 }
-                val req = Request.Builder().url("$base/api/multiplayer/rooms").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/multiplayer/rooms").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().close()
             } catch (_: Exception) {
             }
@@ -1381,10 +1463,14 @@ class CloudDatabaseApi(context: Context) {
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val rObj = JSONObject(resp.body?.string() ?: "{}").optJSONObject("room")
-                        onLoaded(rObj?.let { parseActiveRoom(it) })
+                        val parsed = rObj?.let { parseActiveRoom(it) }
+                        onMain { onLoaded(parsed) }
+                    } else {
+                        onMain { onLoaded(null) }
                     }
                 }
             } catch (_: Exception) {
+                onMain { onLoaded(null) }
             }
         }
     }
@@ -1401,6 +1487,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/match/live")
+                    .withBearer()
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
@@ -1471,6 +1558,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/match/live")
+                    .withAdminAuth()
                     .patch(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
@@ -1489,6 +1577,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/match/live")
+                    .withAdminAuth()
                     .patch(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
@@ -1497,23 +1586,26 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun consumeAdminDiceInMongo(seatIndex: Int, roomCode: String = "") {
+    fun consumeAdminDiceSync(seatIndex: Int, roomCode: String = "") {
         val base = _status.value.apiBaseUrl
-        scope.launch {
-            try {
-                val body = JSONObject().apply {
-                    if (roomCode.isNotBlank()) put("roomCode", roomCode)
-                    put("action", "CONSUME_DICE")
-                    put("seatIndex", seatIndex)
-                }
-                val req = Request.Builder()
-                    .url("$base/api/match/live")
-                    .patch(body.toString().toRequestBody(jsonType))
-                    .build()
-                client.newCall(req).execute().close()
-            } catch (_: Exception) {
+        try {
+            val body = JSONObject().apply {
+                if (roomCode.isNotBlank()) put("roomCode", roomCode)
+                put("action", "CONSUME_DICE")
+                put("seatIndex", seatIndex)
             }
+            val req = Request.Builder()
+                .url("$base/api/match/live")
+                .withBearer()
+                .patch(body.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().close()
+        } catch (_: Exception) {
         }
+    }
+
+    fun consumeAdminDiceInMongo(seatIndex: Int, roomCode: String = "") {
+        scope.launch { consumeAdminDiceSync(seatIndex, roomCode) }
     }
 
     fun ackAdminCommandsInMongo(ids: List<String>, roomCode: String = "") {
@@ -1521,7 +1613,7 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val arr = org.json.JSONArray()
+                val arr = JSONArray()
                 ids.forEach { arr.put(it) }
                 val body = JSONObject().apply {
                     if (roomCode.isNotBlank()) put("roomCode", roomCode)
@@ -1530,6 +1622,7 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder()
                     .url("$base/api/match/live")
+                    .withBearer()
                     .patch(body.toString().toRequestBody(jsonType))
                     .build()
                 client.newCall(req).execute().close()
@@ -1538,7 +1631,7 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    // ==================== v6.0 PRO APIs: AUTH, RECONNECT, ESCROW, SOCIAL, SUPPORT, TOURNAMENTS, WEEKLY ====================
+    // ==================== AUTH, RECONNECT, ESCROW, SOCIAL, SUPPORT, TOURNAMENTS, WEEKLY ====================
 
     fun authAccount(
         action: String, // REGISTER | LOGIN | LINK_GUEST
@@ -1549,7 +1642,7 @@ class CloudDatabaseApi(context: Context) {
         oldPlayerId: String,
         profile: PlayerProfile,
         securityAnswer: String = "",
-        onResult: (ok: Boolean, msg: String, authToken: String, playerObj: JSONObject?) -> Unit
+        onResult: (ok: Boolean, msg: String, authToken: String, playerObj: JSONObject?, appliedGrantIds: List<String>) -> Unit
     ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
@@ -1560,30 +1653,25 @@ class CloudDatabaseApi(context: Context) {
                     put("password", password)
                     put("name", name)
                     put("deviceId", deviceId)
-                    put("oldPlayerId", oldPlayerId)
+                    if (oldPlayerId.isNotBlank()) put("oldPlayerId", oldPlayerId)
                     if (securityAnswer.isNotBlank()) put("securityAnswer", securityAnswer)
-                    put("coins", profile.coins)
-                    put("diamonds", profile.diamonds)
-                    put("level", profile.level)
-                    put("xp", profile.xp)
-                    put("gamesPlayed", profile.gamesPlayed)
-                    put("gamesWon", profile.gamesWon)
-                    put("captures", profile.captures)
                 }
                 val req = Request.Builder().url("$base/api/auth").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: "{}"
-                    val root = JSONObject(txt)
+                    val root = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
                         val tok = root.optString("authToken", "")
                         if (tok.isNotBlank()) setAuthToken(tok)
-                        onResult(true, root.optString("message", "Success!"), tok, root.optJSONObject("player"))
+                        val playerObj = root.optJSONObject("player")
+                        val gids = parseJsonStringList(root.optJSONArray("appliedGrantIds"))
+                        onMain { onResult(true, root.optString("message", "Success!"), tok, playerObj, gids) }
                     } else {
-                        onResult(false, root.optString("error", "Auth failed (${resp.code})"), "", null)
+                        onMain { onResult(false, root.optString("error", "Auth failed (${resp.code})"), "", null, emptyList()) }
                     }
                 }
             } catch (_: Exception) {
-                onResult(false, "Network error — check internet connection", "", null)
+                onMain { onResult(false, "Network error — check internet connection", "", null, emptyList()) }
             }
         }
     }
@@ -1592,7 +1680,7 @@ class CloudDatabaseApi(context: Context) {
         identifier: String,
         securityAnswer: String,
         newPassword: String,
-        onResult: (ok: Boolean, msg: String, authToken: String, playerObj: JSONObject?) -> Unit
+        onResult: (ok: Boolean, msg: String, authToken: String, playerObj: JSONObject?, appliedGrantIds: List<String>) -> Unit
     ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
@@ -1605,17 +1693,19 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder().url("$base/api/auth").post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
                         val tok = root.optString("authToken", "")
                         if (tok.isNotBlank()) setAuthToken(tok)
-                        onResult(true, root.optString("message", "Password reset!"), tok, root.optJSONObject("player"))
+                        val playerObj = root.optJSONObject("player")
+                        val gids = parseJsonStringList(root.optJSONArray("appliedGrantIds"))
+                        onMain { onResult(true, root.optString("message", "Password reset!"), tok, playerObj, gids) }
                     } else {
-                        onResult(false, root.optString("error", "Reset failed"), "", null)
+                        onMain { onResult(false, root.optString("error", "Reset failed"), "", null, emptyList()) }
                     }
                 }
             } catch (_: Exception) {
-                onResult(false, "Network error", "", null)
+                onMain { onResult(false, "Network error", "", null, emptyList()) }
             }
         }
     }
@@ -1638,17 +1728,17 @@ class CloudDatabaseApi(context: Context) {
                 }
                 val req = Request.Builder().url("$base/api/auth").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
                         val tok = root.optString("authToken", "")
                         if (tok.isNotBlank()) setAuthToken(tok)
-                        onResult(true, root.optString("message", "Password changed!"), tok)
+                        onMain { onResult(true, root.optString("message", "Password changed!"), tok) }
                     } else {
-                        onResult(false, root.optString("error", "Failed to change password"), "")
+                        onMain { onResult(false, root.optString("error", "Failed to change password"), "") }
                     }
                 }
             } catch (_: Exception) {
-                onResult(false, "Network error", "")
+                onMain { onResult(false, "Network error", "") }
             }
         }
     }
@@ -1665,7 +1755,7 @@ class CloudDatabaseApi(context: Context) {
                     put("matchStateJson", stateJson)
                     put("active", active)
                 }
-                val req = Request.Builder().url("$base/api/match/reconnect").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/match/reconnect").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().close()
             } catch (_: Exception) {
             }
@@ -1676,7 +1766,7 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val req = Request.Builder().url("$base/api/match/reconnect?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                val req = Request.Builder().url("$base/api/match/reconnect?playerId=${enc(playerId)}").withBearer().header("Cache-Control", "no-cache").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val rec = JSONObject(resp.body?.string() ?: "{}").optJSONObject("recovery")
@@ -1685,19 +1775,18 @@ class CloudDatabaseApi(context: Context) {
                             rec.optJSONArray("disconnectedSeats")?.let { arr ->
                                 for (i in 0 until arr.length()) disc.add(arr.optInt(i))
                             }
-                            onLoaded(
-                                MatchRecoveryPayload(
-                                    roomCode = rec.optString("roomCode"),
-                                    launchConfigJson = rec.optString("launchConfigJson"),
-                                    matchStateJson = rec.optString("matchStateJson"),
-                                    disconnectedSeats = disc
-                                )
+                            val payload = MatchRecoveryPayload(
+                                roomCode = rec.optString("roomCode"),
+                                launchConfigJson = rec.optString("launchConfigJson"),
+                                matchStateJson = rec.optString("matchStateJson"),
+                                disconnectedSeats = disc
                             )
-                        } else onLoaded(null)
-                    }
+                            onMain { onLoaded(payload) }
+                        } else onMain { onLoaded(null) }
+                    } else onMain { onLoaded(null) }
                 }
             } catch (_: Exception) {
-                onLoaded(null)
+                onMain { onLoaded(null) }
             }
         }
     }
@@ -1710,7 +1799,8 @@ class CloudDatabaseApi(context: Context) {
         prizePoolInr: Double,
         rakeInr: Double,
         gameType: String,
-        onResult: (ok: Boolean, escrowId: String, error: String) -> Unit
+        maxPlayers: Int = 2,
+        onResult: (ok: Boolean, escrowId: String, wallet: ServerWalletSync?, error: String) -> Unit
     ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
@@ -1720,26 +1810,36 @@ class CloudDatabaseApi(context: Context) {
                     put("playerName", playerName)
                     put("roomCode", roomCode)
                     put("entryInr", entryInr)
+                    put("maxPlayers", maxPlayers)
                     put("prizePoolInr", prizePoolInr)
                     put("rakeInr", rakeInr)
                     put("gameType", gameType)
                 }
-                val req = Request.Builder().url("$base/api/rmg/escrow").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/rmg/escrow").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
-                        onResult(true, root.optJSONObject("escrow")?.optString("escrowId", "") ?: "", "")
+                        val escId = root.optJSONObject("escrow")?.optString("escrowId", "") ?: ""
+                        val wallet = root.optJSONObject("player")?.let { parseServerWalletFromPlayer(it) }
+                        onMain { onResult(true, escId, wallet, "") }
                     } else {
-                        onResult(false, "", root.optString("error", "Escrow lock skipped"))
+                        onMain { onResult(false, "", null, root.optString("error", "Escrow lock failed")) }
                     }
                 }
             } catch (_: Exception) {
-                onResult(false, "", "Offline")
+                onMain { onResult(false, "", null, "Internet required to lock Real Cash escrow") }
             }
         }
     }
 
-    fun settleCashEscrowInMongo(escrowId: String, roomCode: String, playerId: String, won: Boolean, payoutInr: Double) {
+    fun settleCashEscrowInMongo(
+        escrowId: String,
+        roomCode: String,
+        playerId: String,
+        won: Boolean,
+        payoutInr: Double,
+        onDone: ((ok: Boolean, wallet: ServerWalletSync?) -> Unit)? = null
+    ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -1751,9 +1851,15 @@ class CloudDatabaseApi(context: Context) {
                     put("won", won)
                     put("payoutInr", payoutInr)
                 }
-                val req = Request.Builder().url("$base/api/rmg/escrow").patch(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().close()
+                val req = Request.Builder().url("$base/api/rmg/escrow").withBearer().patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
+                    val ok = resp.isSuccessful && root.optBoolean("ok", false)
+                    val wallet = root.optJSONObject("player")?.let { parseServerWalletFromPlayer(it) }
+                    if (onDone != null) onMain { onDone(ok, wallet) }
+                }
             } catch (_: Exception) {
+                if (onDone != null) onMain { onDone(false, null) }
             }
         }
     }
@@ -1767,7 +1873,7 @@ class CloudDatabaseApi(context: Context) {
         scope.launch {
             try {
                 val qs = "playerId=${enc(playerId)}" + if (search.isNotBlank()) "&search=${enc(search)}" else ""
-                val req = Request.Builder().url("$base/api/social?$qs").header("Cache-Control", "no-cache").get().build()
+                val req = Request.Builder().url("$base/api/social?$qs").withBearer().header("Cache-Control", "no-cache").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val root = JSONObject(resp.body?.string() ?: "{}")
@@ -1807,7 +1913,9 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             }
                         }
-                        onLoaded(parseFriends("friends"), parseFriends("incomingRequests"), found)
+                        val f = parseFriends("friends")
+                        val inc = parseFriends("incomingRequests")
+                        onMain { onLoaded(f, inc, found) }
                     }
                 }
             } catch (_: Exception) {
@@ -1824,13 +1932,13 @@ class CloudDatabaseApi(context: Context) {
                     put("fromId", fromId)
                     put("target", target)
                 }
-                val req = Request.Builder().url("$base/api/social").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/social").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
-                    if (resp.isSuccessful && root.optBoolean("ok", false)) onDone(true, root.optString("message", "Sent!"))
-                    else onDone(false, root.optString("error", "Player not found"))
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) onMain { onDone(true, root.optString("message", "Sent!")) }
+                    else onMain { onDone(false, root.optString("error", "Player not found")) }
                 }
-            } catch (_: Exception) { onDone(false, "Offline") }
+            } catch (_: Exception) { onMain { onDone(false, "Offline") } }
         }
     }
 
@@ -1843,9 +1951,9 @@ class CloudDatabaseApi(context: Context) {
                     put("playerId", playerId)
                     put("peerId", peerId)
                 }
-                val req = Request.Builder().url("$base/api/social").patch(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().use { onDone(it.isSuccessful) }
-            } catch (_: Exception) { onDone(false) }
+                val req = Request.Builder().url("$base/api/social").withBearer().patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { val ok = it.isSuccessful; onMain { onDone(ok) } }
+            } catch (_: Exception) { onMain { onDone(false) } }
         }
     }
 
@@ -1855,6 +1963,7 @@ class CloudDatabaseApi(context: Context) {
             try {
                 val req = Request.Builder()
                     .url("$base/api/social?playerId=${enc(playerId)}&peerId=${enc(peerId)}")
+                    .withBearer()
                     .header("Cache-Control", "no-cache")
                     .get()
                     .build()
@@ -1876,7 +1985,7 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             )
                         }
-                        onLoaded(list)
+                        onMain { onLoaded(list) }
                     }
                 }
             } catch (_: Exception) {
@@ -1905,9 +2014,9 @@ class CloudDatabaseApi(context: Context) {
                     if (inviteRoomCode.isNotBlank()) put("inviteRoomCode", inviteRoomCode)
                     if (inviteModeLabel.isNotBlank()) put("inviteModeLabel", inviteModeLabel)
                 }
-                val req = Request.Builder().url("$base/api/social").post(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().use { onDone(it.isSuccessful) }
-            } catch (_: Exception) { onDone(false) }
+                val req = Request.Builder().url("$base/api/social").withBearer().post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { val ok = it.isSuccessful; onMain { onDone(ok) } }
+            } catch (_: Exception) { onMain { onDone(false) } }
         }
     }
 
@@ -1915,7 +2024,7 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val req = Request.Builder().url("$base/api/support?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                val req = Request.Builder().url("$base/api/support?playerId=${enc(playerId)}").withBearer().header("Cache-Control", "no-cache").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val arr = JSONObject(resp.body?.string() ?: "{}").optJSONArray("tickets") ?: return@use
@@ -1948,7 +2057,7 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             )
                         }
-                        onLoaded(list)
+                        onMain { onLoaded(list) }
                     }
                 }
             } catch (_: Exception) {
@@ -1976,18 +2085,18 @@ class CloudDatabaseApi(context: Context) {
                     put("subject", subject)
                     put("message", message)
                 }
-                val req = Request.Builder().url("$base/api/support").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/support").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
-                        onDone(true, "🎧 Ticket ${root.optJSONObject("ticket")?.optString("ticketId")} Created!")
-                    } else onDone(false, root.optString("error", "Failed to create ticket"))
+                        onMain { onDone(true, "🎧 Ticket ${root.optJSONObject("ticket")?.optString("ticketId")} Created!") }
+                    } else onMain { onDone(false, root.optString("error", "Failed to create ticket")) }
                 }
-            } catch (_: Exception) { onDone(false, "Offline") }
+            } catch (_: Exception) { onMain { onDone(false, "Offline") } }
         }
     }
 
-    fun replySupportTicketMongo(ticketId: String, text: String, onDone: (Boolean) -> Unit) {
+    fun replySupportTicketMongo(ticketId: String, text: String, playerId: String = "", onDone: (Boolean) -> Unit) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -1995,11 +2104,12 @@ class CloudDatabaseApi(context: Context) {
                     put("ticketId", ticketId)
                     put("action", "REPLY")
                     put("sender", "PLAYER")
+                    if (playerId.isNotBlank()) put("playerId", playerId)
                     put("text", text)
                 }
-                val req = Request.Builder().url("$base/api/support").patch(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().use { onDone(it.isSuccessful) }
-            } catch (_: Exception) { onDone(false) }
+                val req = Request.Builder().url("$base/api/support").withBearer().patch(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { val ok = it.isSuccessful; onMain { onDone(ok) } }
+            } catch (_: Exception) { onMain { onDone(false) } }
         }
     }
 
@@ -2030,7 +2140,7 @@ class CloudDatabaseApi(context: Context) {
                                     variant = o.optString("variant", "SUPREME"),
                                     isCash = o.optBoolean("isCash", false),
                                     entryInr = o.optInt("entryInr", 0),
-                                    maxPlayers = o.optInt("maxPlayers", 8),
+                                    maxPlayers = o.optInt("maxPlayers", 4),
                                     prizePoolInr = o.optInt("prizePoolInr", 0),
                                     prizePoolCoins = o.optInt("prizePoolCoins", 10000),
                                     roomCode = o.optString("roomCode", ""),
@@ -2042,7 +2152,7 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             )
                         }
-                        onLoaded(list)
+                        onMain { onLoaded(list) }
                     }
                 }
             } catch (_: Exception) {
@@ -2060,15 +2170,15 @@ class CloudDatabaseApi(context: Context) {
                     put("playerId", playerId)
                     put("playerName", playerName)
                 }
-                val req = Request.Builder().url("$base/api/tournaments").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/tournaments").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
                         val rc = root.optJSONObject("tournament")?.optString("roomCode", "") ?: ""
-                        onDone(true, root.optString("message", "Registered!"), rc)
-                    } else onDone(false, root.optString("error", "Could not join"), "")
+                        onMain { onDone(true, root.optString("message", "Registered!"), rc) }
+                    } else onMain { onDone(false, root.optString("error", "Could not join"), "") }
                 }
-            } catch (_: Exception) { onDone(false, "Offline", "") }
+            } catch (_: Exception) { onMain { onDone(false, "Offline", "") } }
         }
     }
 
@@ -2103,12 +2213,10 @@ class CloudDatabaseApi(context: Context) {
                             }
                         }
                         val vipObj = root.optJSONObject("myVip")
-                        onLoaded(
-                            list,
-                            vipObj?.optString("tier", "BRONZE") ?: "BRONZE",
-                            vipObj?.optInt("cashbackPct", 0) ?: 0,
-                            vipObj?.optDouble("lifetimeWagerInr", 0.0) ?: 0.0
-                        )
+                        val tier = vipObj?.optString("tier", "BRONZE") ?: "BRONZE"
+                        val cb = vipObj?.optInt("cashbackPct", 0) ?: 0
+                        val wager = vipObj?.optDouble("lifetimeWagerInr", 0.0) ?: 0.0
+                        onMain { onLoaded(list, tier, cb, wager) }
                     }
                 }
             } catch (_: Exception) {
@@ -2116,13 +2224,13 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    // ==================== v7.0 ENTERPRISE APIs: SCRATCH CARDS, LIFAFA, CLUBS, AFFILIATE ====================
+    // ==================== ENTERPRISE APIs: SCRATCH CARDS, LIFAFA, CLUBS, AFFILIATE ====================
 
     fun fetchRewardsMongo(playerId: String, onLoaded: (List<ScratchCardItem>, List<LifafaItem>) -> Unit) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val req = Request.Builder().url("$base/api/rewards?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                val req = Request.Builder().url("$base/api/rewards?playerId=${enc(playerId)}").withBearer().header("Cache-Control", "no-cache").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val root = JSONObject(resp.body?.string() ?: "{}")
@@ -2160,7 +2268,7 @@ class CloudDatabaseApi(context: Context) {
                                 )
                             }
                         }
-                        onLoaded(cards, lfs)
+                        onMain { onLoaded(cards, lfs) }
                     }
                 }
             } catch (_: Exception) {
@@ -2168,7 +2276,12 @@ class CloudDatabaseApi(context: Context) {
         }
     }
 
-    fun issueScratchCardMongo(playerId: String, playerName: String, reason: String) {
+    fun issueScratchCardMongo(
+        playerId: String,
+        playerName: String,
+        reason: String,
+        onDone: ((Boolean, String) -> Unit)? = null
+    ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -2178,14 +2291,20 @@ class CloudDatabaseApi(context: Context) {
                     put("playerName", playerName)
                     put("reason", reason)
                 }
-                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
-                client.newCall(req).execute().close()
+                val req = Request.Builder().url("$base/api/rewards").withBearer().post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
+                    val ok = resp.isSuccessful && root.optBoolean("ok", false)
+                    val msg = if (ok) "🎟️ Scratch card unlocked!" else root.optString("error", "Could not issue scratch card")
+                    if (onDone != null) onMain { onDone(ok, msg) }
+                }
             } catch (_: Exception) {
+                if (onDone != null) onMain { onDone(false, "Offline") }
             }
         }
     }
 
-    fun claimScratchCardMongo(cardId: String, playerId: String, onDone: (Boolean, String, Int) -> Unit) {
+    fun claimScratchCardMongo(cardId: String, playerId: String, onDone: (Boolean, String, Int, String) -> Unit) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -2194,15 +2313,18 @@ class CloudDatabaseApi(context: Context) {
                     put("cardId", cardId)
                     put("playerId", playerId)
                 }
-                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/rewards").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
                         val c = root.optJSONObject("card")
-                        onDone(true, c?.optString("rewardType", "CASH_BONUS") ?: "CASH_BONUS", c?.optInt("amount", 0) ?: 0)
-                    } else onDone(false, root.optString("error", "Already claimed"), 0)
+                        val rType = c?.optString("rewardType", "CASH_BONUS") ?: "CASH_BONUS"
+                        val amt = c?.optInt("amount", 0) ?: 0
+                        val grantId = root.optString("grantId", "")
+                        onMain { onDone(true, rType, amt, grantId) }
+                    } else onMain { onDone(false, root.optString("error", "Already claimed"), 0, "") }
                 }
-            } catch (_: Exception) { onDone(false, "Offline", 0) }
+            } catch (_: Exception) { onMain { onDone(false, "Offline", 0, "") } }
         }
     }
 
@@ -2219,18 +2341,18 @@ class CloudDatabaseApi(context: Context) {
                     put("maxClaims", maxClaims)
                     put("note", note)
                 }
-                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/rewards").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
-                        onDone(true, "🧧 Lifafa ${root.optJSONObject("lifafa")?.optString("code")} Dropped!")
-                    } else onDone(false, root.optString("error", "Failed"))
+                        onMain { onDone(true, "🧧 Lifafa ${root.optJSONObject("lifafa")?.optString("code")} Dropped!") }
+                    } else onMain { onDone(false, root.optString("error", "Failed")) }
                 }
-            } catch (_: Exception) { onDone(false, "Offline") }
+            } catch (_: Exception) { onMain { onDone(false, "Offline") } }
         }
     }
 
-    fun claimLifafaMongo(code: String, playerId: String, playerName: String, onDone: (Boolean, String, String, Int) -> Unit) {
+    fun claimLifafaMongo(code: String, playerId: String, playerName: String, onDone: (Boolean, String, String, Int, String) -> Unit) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
@@ -2240,14 +2362,18 @@ class CloudDatabaseApi(context: Context) {
                     put("playerId", playerId)
                     put("playerName", playerName)
                 }
-                val req = Request.Builder().url("$base/api/rewards").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/rewards").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
-                        onDone(true, root.optString("message", "Claimed!"), root.optString("rewardType", "CASH_BONUS"), root.optInt("amount", 0))
-                    } else onDone(false, root.optString("error", "Invalid Lifafa"), "", 0)
+                        val msg = root.optString("message", "Claimed!")
+                        val rType = root.optString("rewardType", "CASH_BONUS")
+                        val amt = root.optInt("amount", 0)
+                        val grantId = root.optString("grantId", "")
+                        onMain { onDone(true, msg, rType, amt, grantId) }
+                    } else onMain { onDone(false, root.optString("error", "Invalid Lifafa"), "", 0, "") }
                 }
-            } catch (_: Exception) { onDone(false, "Offline", "", 0) }
+            } catch (_: Exception) { onMain { onDone(false, "Offline", "", 0, "") } }
         }
     }
 
@@ -2255,7 +2381,7 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val req = Request.Builder().url("$base/api/clubs?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                val req = Request.Builder().url("$base/api/clubs?playerId=${enc(playerId)}").withBearer().header("Cache-Control", "no-cache").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val root = JSONObject(resp.body?.string() ?: "{}")
@@ -2288,7 +2414,7 @@ class CloudDatabaseApi(context: Context) {
                                 msgs.add(ClubChatMsg(mo.optString("msgId"), mo.optString("playerName"), mo.optString("text"), mo.optString("createdAt").take(16).replace("T", " ")))
                             }
                         }
-                        onLoaded(all, mine, msgs)
+                        onMain { onLoaded(all, mine, msgs) }
                     }
                 }
             } catch (_: Exception) {
@@ -2300,13 +2426,13 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val req = Request.Builder().url("$base/api/clubs").post(payload.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/clubs").withBearer().post(payload.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
-                    if (resp.isSuccessful && root.optBoolean("ok", false)) onDone(true, root.optString("message", "Done!"))
-                    else onDone(false, root.optString("error", "Club action failed"))
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) onMain { onDone(true, root.optString("message", "Done!")) }
+                    else onMain { onDone(false, root.optString("error", "Club action failed")) }
                 }
-            } catch (_: Exception) { onDone(false, "Offline") }
+            } catch (_: Exception) { onMain { onDone(false, "Offline") } }
         }
     }
 
@@ -2314,7 +2440,7 @@ class CloudDatabaseApi(context: Context) {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
-                val req = Request.Builder().url("$base/api/affiliate?playerId=${enc(playerId)}").header("Cache-Control", "no-cache").get().build()
+                val req = Request.Builder().url("$base/api/affiliate?playerId=${enc(playerId)}").withBearer().header("Cache-Control", "no-cache").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val ag = JSONObject(resp.body?.string() ?: "{}").optJSONObject("agent") ?: return@use
@@ -2325,16 +2451,15 @@ class CloudDatabaseApi(context: Context) {
                                 logs.add("${co.optString("fromPlayerName")} (${co.optString("roomCode")}): +₹${co.optDouble("commissionInr", 0.0)} (${co.optInt("ratePct", 15)}%)")
                             }
                         }
-                        onLoaded(
-                            AffiliateStats(
-                                referralCode = ag.optString("referralCode"),
-                                commissionRatePct = ag.optInt("commissionRatePct", 15),
-                                totalEarnedInr = ag.optDouble("totalEarnedInr", 0.0),
-                                claimableInr = ag.optDouble("claimableInr", 0.0),
-                                referredCount = ag.optInt("referredCount", 0),
-                                recentLogs = logs
-                            )
+                        val stats = AffiliateStats(
+                            referralCode = ag.optString("referralCode"),
+                            commissionRatePct = ag.optInt("commissionRatePct", 15),
+                            totalEarnedInr = ag.optDouble("totalEarnedInr", 0.0),
+                            claimableInr = ag.optDouble("claimableInr", 0.0),
+                            referredCount = ag.optInt("referredCount", 0),
+                            recentLogs = logs
                         )
+                        onMain { onLoaded(stats) }
                     }
                 }
             } catch (_: Exception) {
@@ -2350,32 +2475,37 @@ class CloudDatabaseApi(context: Context) {
                     put("action", "CLAIM_TO_WINNINGS")
                     put("playerId", playerId)
                 }
-                val req = Request.Builder().url("$base/api/affiliate").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/affiliate").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
-                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
-                        onDone(true, root.optString("message", "Claimed!"), root.optDouble("claimedInr", 0.0))
-                    } else onDone(false, root.optString("error", "Cannot claim"), 0.0)
+                        onMain { onDone(true, root.optString("message", "Claimed!"), root.optDouble("claimedInr", 0.0)) }
+                    } else onMain { onDone(false, root.optString("error", "Cannot claim"), 0.0) }
                 }
-            } catch (_: Exception) { onDone(false, "Offline", 0.0) }
+            } catch (_: Exception) { onMain { onDone(false, "Offline", 0.0) } }
         }
     }
 
-    fun publishRoomHeartbeat(roomCode: String, snapshotJson: String?, finished: Boolean = false) {
+    fun publishRoomHeartbeat(roomCode: String, snapshotJson: String?, finished: Boolean = false, playerId: String = "") {
         val base = _status.value.apiBaseUrl
         scope.launch {
             try {
                 val body = JSONObject().apply {
                     put("action", "HEARTBEAT_STATE")
                     put("roomCode", roomCode.trim().uppercase())
+                    if (playerId.isNotBlank()) put("playerId", playerId)
                     if (snapshotJson != null) put("snapshot", JSONObject(snapshotJson))
                     put("finished", finished)
                 }
-                val req = Request.Builder().url("$base/api/multiplayer/rooms").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/multiplayer/rooms").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().close()
             } catch (_: Exception) {
             }
         }
+    }
+
+    fun cancelAll() {
+        scope.cancel()
     }
 
     private fun parseActiveRoom(o: JSONObject): ActiveRoomInfo {

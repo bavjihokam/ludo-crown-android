@@ -219,7 +219,6 @@ data class PlayerProfile(
         "c_gl", "c_nice", "c_oops", "c_hurry", "c_gg", "c_haha"
     ),
     val soundFx: Boolean = true,
-    val music: Boolean = false,
     val bgMusic: Boolean = false,
     val vibration: Boolean = true,
     val language: String = "English",
@@ -227,6 +226,7 @@ data class PlayerProfile(
     val dailyBonusDay: Int = 1,
     val lastDailyBonusEpochDay: Long = 0L,
     val lastSpinEpochDay: Long = 0L,
+    val lastGoalsEpochDay: Long = 0L,
     val freeSpinsLeft: Int = 2,
     val seasonXp: Int = 350,
     val claimedSeasonTiers: Set<Int> = emptySet(),

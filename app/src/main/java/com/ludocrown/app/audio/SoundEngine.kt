@@ -10,20 +10,26 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import kotlinx.coroutines.CoroutineScope
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.concurrent.Semaphore
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.random.Random
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SoundEngine(private val context: Context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val audioDispatcher = Dispatchers.IO.limitedParallelism(2)
+    private val scope = CoroutineScope(SupervisorJob() + audioDispatcher)
+    private val audioPermits = Semaphore(2, true)
     private var musicJob: Job? = null
 
     @Volatile var sfxEnabled: Boolean = true
@@ -33,7 +39,7 @@ class SoundEngine(private val context: Context) {
 
     private val sampleRate = 22050
     private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    @Volatile private var ttsReady = false
 
     init {
         try {
@@ -220,7 +226,7 @@ class SoundEngine(private val context: Context) {
         return buffer
     }
 
-    private fun playChordSequence(notes: List<Pair<Double, Int>>, volume: Double) {
+    private suspend fun playChordSequence(notes: List<Pair<Double, Int>>, volume: Double) {
         val total = notes.sumOf { (sampleRate * it.second / 1000.0).toInt() }
         val full = ShortArray(total)
         var offset = 0
@@ -232,8 +238,10 @@ class SoundEngine(private val context: Context) {
         playSamples(full)
     }
 
-    private fun playSamples(pcm: ShortArray) {
+    private suspend fun playSamples(pcm: ShortArray) {
         if (pcm.isEmpty()) return
+        // Non-blocking cap to prevent native AudioTrack exhaustion during rapid ticks/steps
+        if (!audioPermits.tryAcquire()) return
         var track: AudioTrack? = null
         try {
             val minBuf = AudioTrack.getMinBufferSize(
@@ -241,6 +249,7 @@ class SoundEngine(private val context: Context) {
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
+            if (minBuf <= 0) return
             val bufBytes = maxOf(minBuf, pcm.size * 2)
             track = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -259,26 +268,26 @@ class SoundEngine(private val context: Context) {
                 .setBufferSizeInBytes(bufBytes)
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
+            if (track.state != AudioTrack.STATE_INITIALIZED) return
             track.write(pcm, 0, pcm.size)
             track.play()
             val waitMs = (pcm.size * 1000L / sampleRate) + 40L
-            Thread.sleep(waitMs)
+            delay(waitMs)
         } catch (_: Exception) {
         } finally {
-            try {
-                track?.stop()
-                track?.release()
-            } catch (_: Exception) {
-            }
+            try { track?.stop() } catch (_: Exception) {}
+            try { track?.release() } catch (_: Exception) {}
+            audioPermits.release()
         }
     }
 
     fun release() {
+        musicEnabled = false
         musicJob?.cancel()
-        try {
-            tts?.stop()
-            tts?.shutdown()
-        } catch (_: Exception) {
-        }
+        scope.cancel()
+        try { tts?.stop() } catch (_: Exception) {}
+        try { tts?.shutdown() } catch (_: Exception) {}
+        tts = null
+        ttsReady = false
     }
 }

@@ -153,12 +153,20 @@ class GameRepository(context: Context) {
         prefs.edit()
             .remove("auth_token")
             .remove("applied_grant_ids")
+            .remove("history_json")
             .putBoolean("auth_gate_passed", false)
             .apply()
         clearLocalMatchRecovery()
+        _history.value = emptyList()
         val freshGuest = PlayerProfile(name = "Guest_${(100..999).random()}")
         _profile.value = freshGuest
         saveProfile(freshGuest)
+    }
+
+    fun recordAlreadyAppliedGrantIds(ids: List<String>) = synchronized(grantLock) {
+        if (ids.isEmpty()) return
+        val merged = (getAppliedGrantIds() + ids.filter { it.isNotBlank() }).distinct().takeLast(120)
+        prefs.edit().putString("applied_grant_ids", merged.joinToString(",")).apply()
     }
 
     fun saveMatchRecovery(roomCode: String, launchJson: String, stateJson: String) {
@@ -210,10 +218,62 @@ class GameRepository(context: Context) {
     private val _addaRooms = MutableStateFlow(GameCatalog.defaultAddaRooms)
     val addaRooms: StateFlow<List<AddaRoom>> = _addaRooms.asStateFlow()
 
+    @Suppress("USELESS_ELVIS")
+    private fun sanitizeProfile(raw: PlayerProfile): PlayerProfile {
+        val d = PlayerProfile()
+        return raw.copy(
+            name = (raw.name ?: d.name).ifBlank { d.name },
+            country = raw.country ?: d.country,
+            equippedDiceId = raw.equippedDiceId ?: d.equippedDiceId,
+            equippedTokenId = raw.equippedTokenId ?: d.equippedTokenId,
+            equippedThemeId = raw.equippedThemeId ?: d.equippedThemeId,
+            equippedAvatarId = raw.equippedAvatarId ?: d.equippedAvatarId,
+            equippedFrameId = raw.equippedFrameId ?: d.equippedFrameId,
+            ownedItems = raw.ownedItems ?: d.ownedItems,
+            language = raw.language ?: d.language,
+            searchPrivacy = raw.searchPrivacy ?: d.searchPrivacy,
+            claimedSeasonTiers = raw.claimedSeasonTiers ?: emptySet(),
+            claimedGoalIds = raw.claimedGoalIds ?: emptySet(),
+            linkedEmail = raw.linkedEmail ?: "",
+            loginProvider = raw.loginProvider ?: "Guest",
+            kycStatus = raw.kycStatus ?: "UNVERIFIED",
+            kycFullName = raw.kycFullName ?: "",
+            kycPan = raw.kycPan ?: "",
+            kycAadhaarLast4 = raw.kycAadhaarLast4 ?: "",
+            kycUpiId = raw.kycUpiId ?: "",
+            referralCode = raw.referralCode ?: d.referralCode,
+            referredBy = raw.referredBy ?: "",
+            userCode = raw.userCode ?: "",
+            vipTier = raw.vipTier ?: "BRONZE"
+        )
+    }
+
+    private fun rollOverDailyCountersIfNeeded(p: PlayerProfile): PlayerProfile {
+        val today = try { LocalDate.now().toEpochDay() } catch (_: Exception) { 0L }
+        if (today <= 0L) return p
+        var cur = p
+        if (cur.lastSpinEpochDay < today) {
+            cur = cur.copy(freeSpinsLeft = 2, lastSpinEpochDay = today)
+        }
+        if (cur.lastGoalsEpochDay < today) {
+            cur = cur.copy(
+                matchesToday = 0,
+                capturesToday = 0,
+                sixesToday = 0,
+                winsToday = 0,
+                claimedGoalIds = emptySet(),
+                adRewardsToday = 0,
+                lastGoalsEpochDay = today
+            )
+        }
+        return cur
+    }
+
     private fun loadProfile(): PlayerProfile {
-        val raw = prefs.getString("profile_json", null) ?: return PlayerProfile()
+        val raw = prefs.getString("profile_json", null) ?: return rollOverDailyCountersIfNeeded(PlayerProfile())
         return try {
-            gson.fromJson(raw, PlayerProfile::class.java) ?: PlayerProfile()
+            val parsed = gson.fromJson(raw, PlayerProfile::class.java) ?: return PlayerProfile()
+            rollOverDailyCountersIfNeeded(sanitizeProfile(parsed))
         } catch (_: Exception) {
             PlayerProfile()
         }
@@ -309,7 +369,8 @@ class GameRepository(context: Context) {
         kingPass: Boolean = false,
         userCode: String = "",
         vipTier: String = "",
-        vipCashbackPct: Int = -1
+        vipCashbackPct: Int = -1,
+        dailyDepositLimitInr: Int = -1
     ) = updateProfile { cur ->
         cur.copy(
             cashDeposit = cashDeposit.coerceAtLeast(0.0),
@@ -321,7 +382,8 @@ class GameRepository(context: Context) {
             kingPassActive = cur.kingPassActive || kingPass,
             userCode = userCode.ifBlank { cur.userCode },
             vipTier = vipTier.ifBlank { cur.vipTier },
-            vipCashbackPct = if (vipCashbackPct >= 0) vipCashbackPct else cur.vipCashbackPct
+            vipCashbackPct = if (vipCashbackPct >= 0) vipCashbackPct else cur.vipCashbackPct,
+            dailyDepositLimitInr = if (dailyDepositLimitInr >= 0) dailyDepositLimitInr else cur.dailyDepositLimitInr
         )
     }
 
@@ -346,30 +408,40 @@ class GameRepository(context: Context) {
         referralCode: String,
         vipTier: String,
         vipCashbackPct: Int,
-        ownedItems: Set<String>
+        ownedItems: Set<String>,
+        dailyDepositLimitInr: Int = 0
     ) = updateProfile { cur ->
-        cur.copy(
-            linkedEmail = playerId,
-            name = name.ifBlank { cur.name },
-            userCode = userCode.ifBlank { cur.userCode },
-            loginProvider = loginProvider.ifBlank { "Account" },
-            coins = coins.coerceAtLeast(0),
-            diamonds = diamonds.coerceAtLeast(0),
-            level = level.coerceAtLeast(1),
-            xp = xp.coerceAtLeast(0),
-            gamesPlayed = gamesPlayed.coerceAtLeast(0),
-            gamesWon = gamesWon.coerceAtLeast(0),
-            captures = captures.coerceAtLeast(0),
-            noAds = noAds,
-            kingPassActive = kingPass,
-            cashDeposit = cashDeposit.coerceAtLeast(0.0),
-            cashWinnings = cashWinnings.coerceAtLeast(0.0),
-            cashBonus = cashBonus.coerceAtLeast(0.0),
-            kycStatus = kycStatus.ifBlank { "UNVERIFIED" },
-            referralCode = referralCode.ifBlank { cur.referralCode },
-            vipTier = vipTier.ifBlank { "BRONZE" },
-            vipCashbackPct = vipCashbackPct.coerceAtLeast(0),
-            ownedItems = cur.ownedItems + ownedItems
+        // Build clean profile from defaults (keeping only device audio/language prefs) so prior user's KYC/items NEVER leak!
+        val defaults = PlayerProfile()
+        rollOverDailyCountersIfNeeded(
+            defaults.copy(
+                soundFx = cur.soundFx,
+                bgMusic = cur.bgMusic,
+                vibration = cur.vibration,
+                language = cur.language,
+                linkedEmail = playerId,
+                name = name.ifBlank { defaults.name },
+                userCode = userCode,
+                loginProvider = loginProvider.ifBlank { "Account" },
+                coins = coins.coerceAtLeast(0),
+                diamonds = diamonds.coerceAtLeast(0),
+                level = level.coerceAtLeast(1),
+                xp = xp.coerceAtLeast(0),
+                gamesPlayed = gamesPlayed.coerceAtLeast(0),
+                gamesWon = gamesWon.coerceAtLeast(0),
+                captures = captures.coerceAtLeast(0),
+                noAds = noAds,
+                kingPassActive = kingPass,
+                cashDeposit = cashDeposit.coerceAtLeast(0.0),
+                cashWinnings = cashWinnings.coerceAtLeast(0.0),
+                cashBonus = cashBonus.coerceAtLeast(0.0),
+                kycStatus = kycStatus.ifBlank { "UNVERIFIED" },
+                referralCode = referralCode.ifBlank { defaults.referralCode },
+                vipTier = vipTier.ifBlank { "BRONZE" },
+                vipCashbackPct = vipCashbackPct.coerceAtLeast(0),
+                ownedItems = defaults.ownedItems + ownedItems,
+                dailyDepositLimitInr = dailyDepositLimitInr.coerceAtLeast(0)
+            )
         )
     }
 
@@ -495,13 +567,29 @@ class GameRepository(context: Context) {
     }
 
     fun getDailyGoals(): List<DailyGoal> {
-        val p = _profile.value
+        val p = rollOverDailyCountersIfNeeded(_profile.value)
+        if (p != _profile.value) {
+            _profile.value = p
+            saveProfile(p)
+        }
         return listOf(
             DailyGoal("g_play2", "Play 2 Ludo Matches", 2, p.matchesToday.coerceAtMost(2), 400, 80, "g_play2" in p.claimedGoalIds),
             DailyGoal("g_cap3", "Capture 3 Opponent Tokens", 3, p.capturesToday.coerceAtMost(3), 600, 100, "g_cap3" in p.claimedGoalIds),
             DailyGoal("g_six5", "Roll 5 Sixes in Matches", 5, p.sixesToday.coerceAtMost(5), 500, 90, "g_six5" in p.claimedGoalIds),
             DailyGoal("g_win1", "Win 1 Match Today", 1, p.winsToday.coerceAtMost(1), 800, 150, "g_win1" in p.claimedGoalIds)
         )
+    }
+
+    fun consumeFreeSpin(): Boolean {
+        val rolled = rollOverDailyCountersIfNeeded(_profile.value)
+        if (rolled.freeSpinsLeft <= 0) {
+            if (rolled != _profile.value) { _profile.value = rolled; saveProfile(rolled) }
+            return false
+        }
+        val next = rolled.copy(freeSpinsLeft = (rolled.freeSpinsLeft - 1).coerceAtLeast(0))
+        _profile.value = next
+        saveProfile(next)
+        return true
     }
 
     fun claimDailyGoal(goal: DailyGoal): Boolean {
@@ -610,17 +698,39 @@ class GameRepository(context: Context) {
         _addaRooms.update { listOf(room) + it }
     }
 
+    // Export only safe preferences/cosmetics (never allow unsigned Base64 forgery of coins/cash/KYC/VIP!)
     fun exportSyncCode(): String {
-        val json = gson.toJson(_profile.value)
-        return android.util.Base64.encodeToString(json.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val p = _profile.value
+        val safeMap = mapOf(
+            "name" to p.name,
+            "country" to p.country,
+            "language" to p.language,
+            "equippedDiceId" to p.equippedDiceId,
+            "equippedTokenId" to p.equippedTokenId,
+            "equippedThemeId" to p.equippedThemeId,
+            "equippedAvatarId" to p.equippedAvatarId,
+            "equippedFrameId" to p.equippedFrameId
+        )
+        return android.util.Base64.encodeToString(gson.toJson(safeMap).toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
     }
 
     fun importSyncCode(code: String): Boolean {
         return try {
-            val bytes = android.util.Base64.decode(code, android.util.Base64.DEFAULT)
-            val parsed = gson.fromJson(String(bytes, Charsets.UTF_8), PlayerProfile::class.java) ?: return false
-            _profile.value = normalizeLevel(parsed)
-            saveProfile(_profile.value)
+            val bytes = android.util.Base64.decode(code.trim(), android.util.Base64.DEFAULT)
+            val obj = org.json.JSONObject(String(bytes, Charsets.UTF_8))
+            // SECURITY: Only restore display/cosmetic preferences (coins/cash/KYC/VIP MUST come from verified MongoDB Login!)
+            updateProfile { cur ->
+                cur.copy(
+                    name = obj.optString("name", cur.name).take(24).ifBlank { cur.name },
+                    country = obj.optString("country", cur.country).take(32).ifBlank { cur.country },
+                    language = obj.optString("language", cur.language).take(16).ifBlank { cur.language },
+                    equippedDiceId = obj.optString("equippedDiceId", cur.equippedDiceId).let { if (it in cur.ownedItems) it else cur.equippedDiceId },
+                    equippedTokenId = obj.optString("equippedTokenId", cur.equippedTokenId).let { if (it in cur.ownedItems) it else cur.equippedTokenId },
+                    equippedThemeId = obj.optString("equippedThemeId", cur.equippedThemeId).let { if (it in cur.ownedItems) it else cur.equippedThemeId },
+                    equippedAvatarId = obj.optString("equippedAvatarId", cur.equippedAvatarId).let { if (it in cur.ownedItems) it else cur.equippedAvatarId },
+                    equippedFrameId = obj.optString("equippedFrameId", cur.equippedFrameId).let { if (it in cur.ownedItems) it else cur.equippedFrameId }
+                )
+            }
             true
         } catch (_: Exception) {
             false

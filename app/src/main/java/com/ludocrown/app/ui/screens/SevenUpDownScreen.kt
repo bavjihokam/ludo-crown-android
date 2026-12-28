@@ -26,6 +26,7 @@ import kotlin.random.Random
 
 /**
  * 7 UP DOWN Dual-Dice Arena — Supports BOTH Free Coins AND Real ₹ INR Cash Betting!
+ * Locks stake, zone & mode synchronously BEFORE debit & animation (zero mid-roll switch exploit!).
  */
 @Composable
 fun SevenUpDownScreen(
@@ -69,20 +70,19 @@ fun SevenUpDownScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                GoldBackButton(onClick = onBack)
+                GoldBackButton(onClick = { if (!rolling) onBack() })
                 OutlinedArcadeText("7 UP DOWN", fontSize = 20.sp, color = LudoPalette.GoldText)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isCashMode) Color(0xFF065F46) else Color(0xFF0A1D4D))
                         .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
-                        .clickable { if (isCashMode) onOpenWallet() }
+                        .clickable(enabled = !rolling) { if (isCashMode) onOpenWallet() }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
@@ -94,7 +94,6 @@ fun SevenUpDownScreen(
                 }
             }
 
-            // Free Coins vs Real ₹ Cash Mode Toggle
             if (adminConfig.rmgEnabled) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -114,7 +113,7 @@ fun SevenUpDownScreen(
                                     }
                                 )
                                 .border(2.dp, if (sel) LudoPalette.GoldGlow else Color(0xFF334155), RoundedCornerShape(12.dp))
-                                .clickable { if (!rolling) { sound.playButtonClick(); isCashMode = cash } }
+                                .clickable(enabled = !rolling) { sound.playButtonClick(); isCashMode = cash }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -141,7 +140,7 @@ fun SevenUpDownScreen(
                 Text(resultMsg, color = Color(0xFFBFDBFE), fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
 
-            // 3 Prediction Zones
+            // 3 Prediction Zones (disabled during roll!)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 val duStr = if (isCashMode) "${"%.2f".format(downUpMult)}X ₹" else "2X WIN"
                 val s7Str = if (isCashMode) "${"%.1f".format(lucky7Mult)}X ₹" else "5X WIN"
@@ -164,7 +163,7 @@ fun SevenUpDownScreen(
                                 )
                             )
                             .border(2.5.dp, if (sel) Color.White else LudoPalette.GoldBorder, RoundedCornerShape(14.dp))
-                            .clickable {
+                            .clickable(enabled = !rolling) {
                                 sound.playButtonClick()
                                 selectedZone = idx
                             }
@@ -177,7 +176,7 @@ fun SevenUpDownScreen(
                 }
             }
 
-            // Stake Chips
+            // Stake Chips (disabled during roll!)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 val chips = if (isCashMode) listOf(10, 50, 100, 500, 1000) else listOf(50, 100, 250, 500, 1000)
                 val activeAmt = if (isCashMode) cashBet else coinBet
@@ -189,7 +188,7 @@ fun SevenUpDownScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (sel) Color(0xFF16A34A) else Color(0xFF0A1D4D))
                             .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
-                            .clickable {
+                            .clickable(enabled = !rolling) {
                                 sound.playButtonClick()
                                 if (isCashMode) cashBet = amt else coinBet = amt
                             }
@@ -209,67 +208,82 @@ fun SevenUpDownScreen(
                 },
                 enabled = !rolling && (isCashMode || profile.coins >= coinBet),
                 onClick = {
-                    if (isCashMode) {
-                        val split = onCashBetEntry(cashBet.toDouble())
+                    if (rolling) return@RoyalGreenPillButton
+                    // Snapshot immutable bet parameters & lock synchronously BEFORE charging!
+                    val lockedCashMode = isCashMode
+                    val lockedCashStake = cashBet
+                    val lockedCoinStake = coinBet
+                    val lockedZone = selectedZone
+                    rolling = true
+
+                    if (lockedCashMode) {
+                        val split = onCashBetEntry(lockedCashStake.toDouble())
                         if (!split.ok) {
+                            rolling = false
                             onShowToast(split.error)
                             onOpenWallet()
                             return@RoyalGreenPillButton
                         }
-                    }
-                    scope.launch {
-                        rolling = true
-                        sound.playDiceRoll()
-                        repeat(8) { step ->
-                            die1 = Random.nextInt(1, 7)
-                            die2 = Random.nextInt(1, 7)
-                            rot = (step + 1) * 45f
-                            delay(65)
-                        }
-                        rot = 0f
-                        var d1 = Random.nextInt(1, 7)
-                        var d2 = Random.nextInt(1, 7)
-                        // Optional Admin House Edge on Cash Tables
-                        if (isCashMode && adminConfig.cashHouseEdgePercent > 0 && Random.nextInt(100) < adminConfig.cashHouseEdgePercent) {
-                            val s = d1 + d2
-                            val wouldWin = (selectedZone == 0 && s < 7) || (selectedZone == 1 && s == 7) || (selectedZone == 2 && s > 7)
-                            if (wouldWin) {
-                                d1 = Random.nextInt(1, 7)
-                                d2 = Random.nextInt(1, 7)
-                            }
-                        }
-                        die1 = d1; die2 = d2
-                        val sum = d1 + d2
-                        val won = (selectedZone == 0 && sum < 7) || (selectedZone == 1 && sum == 7) || (selectedZone == 2 && sum > 7)
-                        val pickName = listOf("2-6 DOWN", "LUCKY 7", "8-12 UP")[selectedZone]
-
-                        if (isCashMode) {
-                            if (won) {
-                                val mult = if (selectedZone == 1) lucky7Mult else downUpMult
-                                val gross = round(cashBet * (if (selectedZone == 1) 5.0 else 2.0) * 100.0) / 100.0
-                                val payout = round(cashBet * mult * 100.0) / 100.0
-                                val rake = (gross - payout).coerceAtLeast(0.0)
-                                onCashBetWin(payout, rake, cashBet.toDouble(), pickName, mult)
-                                sound.playCoinReward()
-                                resultMsg = "🎉 CASH WIN! Total $sum — Credited ${RmgWalletMath.formatInr(payout)} to Winnings!"
-                            } else {
-                                onCashBetLoss(cashBet.toDouble(), pickName)
-                                sound.playCapture()
-                                resultMsg = "Total was $sum — Lost ₹$cashBet. Try again!"
-                            }
-                        } else {
-                            if (won) {
-                                val profit = if (selectedZone == 1) coinBet * 4 else coinBet
-                                onCoinsDelta(profit)
-                                sound.playCoinReward()
-                                resultMsg = "🎉 JACKPOT! Total $sum — Won +${formatCoins(profit)} 🪙!"
-                            } else {
-                                onCoinsDelta(-coinBet)
-                                sound.playCapture()
-                                resultMsg = "Total was $sum — Better luck next roll!"
-                            }
-                        }
+                    } else if (profile.coins < lockedCoinStake) {
                         rolling = false
+                        onShowToast("Insufficient Coins!")
+                        return@RoyalGreenPillButton
+                    }
+
+                    scope.launch {
+                        try {
+                            sound.playDiceRoll()
+                            repeat(8) { step ->
+                                die1 = Random.nextInt(1, 7)
+                                die2 = Random.nextInt(1, 7)
+                                rot = (step + 1) * 45f
+                                delay(65)
+                            }
+                            rot = 0f
+                            var d1 = Random.nextInt(1, 7)
+                            var d2 = Random.nextInt(1, 7)
+                            if (lockedCashMode && adminConfig.cashHouseEdgePercent > 0 && Random.nextInt(100) < adminConfig.cashHouseEdgePercent) {
+                                val s = d1 + d2
+                                val wouldWin = (lockedZone == 0 && s < 7) || (lockedZone == 1 && s == 7) || (lockedZone == 2 && s > 7)
+                                if (wouldWin) {
+                                    d1 = Random.nextInt(1, 7)
+                                    d2 = Random.nextInt(1, 7)
+                                }
+                            }
+                            die1 = d1; die2 = d2
+                            val sum = d1 + d2
+                            val won = (lockedZone == 0 && sum < 7) || (lockedZone == 1 && sum == 7) || (lockedZone == 2 && sum > 7)
+                            val pickName = listOf("2-6 DOWN", "LUCKY 7", "8-12 UP")[lockedZone]
+
+                            if (lockedCashMode) {
+                                if (won) {
+                                    val mult = if (lockedZone == 1) lucky7Mult else downUpMult
+                                    val gross = round(lockedCashStake * (if (lockedZone == 1) 5.0 else 2.0) * 100.0) / 100.0
+                                    val payout = round(lockedCashStake * mult * 100.0) / 100.0
+                                    val rake = (gross - payout).coerceAtLeast(0.0)
+                                    onCashBetWin(payout, rake, lockedCashStake.toDouble(), pickName, mult)
+                                    sound.playCoinReward()
+                                    resultMsg = "🎉 CASH WIN! Total $sum — Credited ${RmgWalletMath.formatInr(payout)} to Winnings!"
+                                } else {
+                                    onCashBetLoss(lockedCashStake.toDouble(), pickName)
+                                    sound.playCapture()
+                                    resultMsg = "Total was $sum — Lost ₹$lockedCashStake. Try again!"
+                                }
+                            } else {
+                                if (won) {
+                                    val profit = if (lockedZone == 1) lockedCoinStake * 4 else lockedCoinStake
+                                    onCoinsDelta(profit)
+                                    sound.playCoinReward()
+                                    resultMsg = "🎉 JACKPOT! Total $sum — Won +${formatCoins(profit)} 🪙!"
+                                } else {
+                                    onCoinsDelta(-lockedCoinStake)
+                                    sound.playCapture()
+                                    resultMsg = "Total was $sum — Better luck next roll!"
+                                }
+                            }
+                        } finally {
+                            rolling = false
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(0.88f).height(52.dp)

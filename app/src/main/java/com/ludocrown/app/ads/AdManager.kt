@@ -3,6 +3,7 @@ package com.ludocrown.app.ads
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,10 +24,6 @@ import com.ludocrown.app.ui.components.RoyalGreenPillButton
 import com.ludocrown.app.ui.theme.LudoPalette
 import kotlinx.coroutines.delay
 
-/**
- * Centralized AdMob Configuration (Official Google AdMob Test Unit IDs).
- * Swap these with your live AdMob Publisher IDs before publishing on Google Play!
- */
 object AdConfig {
     const val ADMOB_APP_ID = "ca-app-pub-3940256099942544~3347511713"
     const val BANNER_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
@@ -34,10 +31,6 @@ object AdConfig {
     const val REWARDED_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
 }
 
-/**
- * Top Ad Banner Strip matching Ludo King's Setup & Gameplay screens (`07_profile.png` / `09_spin_wheel.png`).
- * Automatically hidden when user has `noAds` or `kingPassActive`!
- */
 @Composable
 fun LudoAdBannerStrip(
     adsDisabled: Boolean,
@@ -88,7 +81,7 @@ fun LudoAdBannerStrip(
             Spacer(Modifier.width(6.dp))
             Column {
                 Text(title, color = Color(0xFF0F172A), fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1)
-                Text("Test Ad • Tap to Remove Ads", color = Color(0xFF64748B), fontSize = 9.sp, maxLines = 1)
+                Text("Sponsor • Tap to Remove Ads", color = Color(0xFF64748B), fontSize = 9.sp, maxLines = 1)
             }
         }
         Box(
@@ -102,10 +95,6 @@ fun LudoAdBannerStrip(
     }
 }
 
-/**
- * Full-Screen Rewarded Video Ad Player Overlay (5-second countdown -> guarantees reward callback!).
- * Used for: Home `AD x5 / +1000 Coins`, Pre-Match `Keep one token out! [AD]`, and `+1 Free Spin [AD]`.
- */
 @Composable
 fun RewardedAdOverlay(
     rewardTitle: String,
@@ -126,7 +115,7 @@ fun RewardedAdOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF050B1C))
-            .clickable(enabled = false) {}
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
     ) {
         Column(
             modifier = Modifier
@@ -148,7 +137,7 @@ fun RewardedAdOverlay(
                         .background(Color(0xFFFACC15))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("REWARDED AD (TEST MODE)", color = Color(0xFF111827), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    Text("REWARDED AD", color = Color(0xFF111827), fontWeight = FontWeight.Black, fontSize = 11.sp)
                 }
 
                 if (secondsLeft > 0) {
@@ -212,7 +201,7 @@ fun RewardedAdOverlay(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    if (secondsLeft > 0) "Reward unlocks in ${secondsLeft}s... (AdMob Test ID: ${AdConfig.REWARDED_UNIT_ID.takeLast(10)})"
+                    if (secondsLeft > 0) "Reward unlocks in ${secondsLeft}s..."
                     else "✅ Reward Unlocked! Claim now!",
                     color = Color(0xFF94A3B8),
                     fontSize = 11.sp,
@@ -239,9 +228,6 @@ fun RewardedAdOverlay(
     }
 }
 
-/**
- * Interstitial Ad Overlay shown between matches (unless No Ads / Crown Pass is active).
- */
 @Composable
 fun InterstitialAdOverlay(
     onRemoveAdsClick: () -> Unit,
@@ -258,7 +244,7 @@ fun InterstitialAdOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF060E24))
-            .clickable(enabled = false) {}
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
     ) {
         Column(
             modifier = Modifier
@@ -270,7 +256,7 @@ fun InterstitialAdOverlay(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("INTERSTITIAL AD (TEST)", color = Color(0xFFFACC15), fontSize = 11.sp, fontWeight = FontWeight.Black)
+                Text("SPONSORED AD", color = Color(0xFFFACC15), fontSize = 11.sp, fontWeight = FontWeight.Black)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))

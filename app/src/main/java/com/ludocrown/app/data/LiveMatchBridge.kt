@@ -4,6 +4,7 @@ import com.ludocrown.app.engine.MatchState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Collections
 
 /**
  * Commands issued by either the In-App Android Super Admin OR the Remote Next.js Web Super Admin!
@@ -54,8 +55,9 @@ data class PlayerSnapshot(
 
 /**
  * Process-wide live match state & command bus:
- * - Instant push to both In-App Android Super Admin AND Remote Next.js Web Super Admin!
+ * - Instant push to both In-App Android Super Admin AND Remote Next.js Web Super Admin
  * - Per-Player-Color rigged dice queue (Zero automatic rolling — player rolls their own dice!)
+ * - Shared cmdId deduplication between MQTT and MongoDB poller
  */
 object LiveMatchBridge {
     private val _liveMatch = MutableStateFlow<MatchState?>(null)
@@ -70,8 +72,34 @@ object LiveMatchBridge {
     private val _repeatLockSeats = MutableStateFlow<Set<Int>>(emptySet())
     val repeatLockSeats: StateFlow<Set<Int>> = _repeatLockSeats.asStateFlow()
 
+    @Volatile private var lastActiveRoomCode: String = ""
+    private val handledCmdIds = Collections.synchronizedSet(LinkedHashSet<String>())
+    private val recentlyConsumedSeats = Collections.synchronizedMap(HashMap<Int, Long>())
+
     var onExecuteCommand: ((AdminMatchCommand) -> Unit)? = null
     var onSnapshotUpdated: ((LiveMatchSnapshot) -> Unit)? = null
+
+    fun currentRoomCode(): String {
+        val st = _liveMatch.value ?: return ""
+        return st.config.roomCode ?: "LOCAL_${st.config.matchType.name}"
+    }
+
+    /** Returns true if this cmdId has NOT been processed yet (and marks it handled). */
+    fun tryMarkCommandHandled(cmdId: String): Boolean {
+        if (cmdId.isBlank()) return true
+        synchronized(handledCmdIds) {
+            if (cmdId in handledCmdIds) return false
+            handledCmdIds.add(cmdId)
+            if (handledCmdIds.size > 200) {
+                val it = handledCmdIds.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            return true
+        }
+    }
 
     fun publishState(
         state: MatchState?,
@@ -84,14 +112,19 @@ object LiveMatchBridge {
         if (state == null) {
             _queuedDiceBySeat.value = emptyMap()
             _repeatLockSeats.value = emptySet()
+            recentlyConsumedSeats.clear()
         }
 
         val snap = if (state == null) {
-            LiveMatchSnapshot(active = false)
+            val prevRoom = lastActiveRoomCode
+            lastActiveRoomCode = ""
+            LiveMatchSnapshot(active = false, roomCode = prevRoom)
         } else {
+            val rc = state.config.roomCode ?: "LOCAL_${state.config.matchType.name}"
+            lastActiveRoomCode = rc
             LiveMatchSnapshot(
                 active = true,
-                roomCode = state.config.roomCode ?: "LOCAL_${state.config.matchType.name}",
+                roomCode = rc,
                 matchType = state.config.matchType.name,
                 variant = state.config.variant.label,
                 arms = state.arms,
@@ -127,12 +160,14 @@ object LiveMatchBridge {
 
     /** Immediately rebroadcasts current live match state when Web Admin connects or opens Live Control! */
     fun republishCurrentState() {
-        publishState(_liveMatch.value, _paused.value, _queuedDiceBySeat.value, _repeatLockSeats.value)
+        val st = _liveMatch.value ?: return
+        publishState(st, _paused.value, _queuedDiceBySeat.value, _repeatLockSeats.value)
     }
 
     fun dispatchCommand(cmd: AdminMatchCommand) {
         when (cmd) {
             is AdminMatchCommand.SetPlayerDice -> {
+                recentlyConsumedSeats.remove(cmd.seatIndex)
                 val cur = _queuedDiceBySeat.value.toMutableMap()
                 val reps = _repeatLockSeats.value.toMutableSet()
                 if (cmd.value in 1..6) {
@@ -144,11 +179,11 @@ object LiveMatchBridge {
                 }
                 _queuedDiceBySeat.value = cur
                 _repeatLockSeats.value = reps
-                // Immediately mirror updated lock badges to Admin UI without touching game phase or rolling dice!
                 republishCurrentState()
                 return
             }
             is AdminMatchCommand.ClearAllDice -> {
+                recentlyConsumedSeats.clear()
                 _queuedDiceBySeat.value = emptyMap()
                 _repeatLockSeats.value = emptySet()
                 republishCurrentState()
@@ -160,10 +195,18 @@ object LiveMatchBridge {
         onExecuteCommand?.invoke(cmd)
     }
 
-    /** Sync authoritative per-seat dice overrides from MongoDB `/api/match/live` (called only when online fetch succeeds!) */
+    /** Sync authoritative per-seat dice overrides from MongoDB `/api/match/live` without resurrecting recently consumed single-use rolls! */
     fun syncFromServerDice(serverDiceBySeat: Map<Int, Int>, serverRepeatSeats: Set<Int>) {
-        if (_queuedDiceBySeat.value != serverDiceBySeat || _repeatLockSeats.value != serverRepeatSeats) {
-            _queuedDiceBySeat.value = serverDiceBySeat
+        val now = System.currentTimeMillis()
+        val filtered = serverDiceBySeat.filter { (seat, _) ->
+            if (seat in serverRepeatSeats) true
+            else {
+                val consumedAt = recentlyConsumedSeats[seat] ?: 0L
+                (now - consumedAt) > 2500L
+            }
+        }
+        if (_queuedDiceBySeat.value != filtered || _repeatLockSeats.value != serverRepeatSeats) {
+            _queuedDiceBySeat.value = filtered
             _repeatLockSeats.value = serverRepeatSeats
         }
     }
@@ -174,6 +217,7 @@ object LiveMatchBridge {
         val v = cur[seatIndex] ?: return null
         if (v !in 1..6) return null
         if (seatIndex !in _repeatLockSeats.value) {
+            recentlyConsumedSeats[seatIndex] = System.currentTimeMillis()
             _queuedDiceBySeat.value = cur - seatIndex
         }
         return v

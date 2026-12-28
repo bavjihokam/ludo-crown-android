@@ -44,6 +44,7 @@ import kotlin.random.Random
 @Composable
 fun InventoryTabScreen(
     profile: PlayerProfile,
+    adminConfig: AdminLiveConfig = AdminLiveConfig(),
     initialCategory: InventoryCategory = InventoryCategory.DICE,
     sound: SoundEngine,
     onBuyOrEquip: (InventoryCategory, String, Int) -> Boolean,
@@ -54,6 +55,10 @@ fun InventoryTabScreen(
     var previewDiceId by remember { mutableStateOf<String?>(null) }
     var previewDiceVal by remember { mutableIntStateOf(6) }
     var previewDiceRot by remember { mutableFloatStateOf(0f) }
+
+    val vipDisc = if (profile.kingPassActive) 15 else 0
+    val totalDisc = (vipDisc + adminConfig.globalStoreDiscountPercent).coerceAtMost(85)
+    fun discountedPrice(basePrice: Int): Int = basePrice * (100 - totalDisc) / 100
 
     Column(modifier = Modifier.fillMaxSize()) {
         // 7 Category Icon Tabs (Matching `18_inventory.png`!)
@@ -133,18 +138,20 @@ fun InventoryTabScreen(
                         val owned = skin.id in profile.ownedItems || skin.priceCoins == 0
                         val equipped = profile.equippedDiceId == skin.id
                         val isPreviewing = previewDiceId == skin.id
+                        val effPrice = discountedPrice(skin.priceCoins)
                         InventoryItemCard(
                             name = skin.name,
                             owned = owned,
                             equipped = equipped,
-                            priceCoins = skin.priceCoins,
+                            priceCoins = effPrice,
+                            discountPct = if (!owned && skin.priceCoins > 0) totalDisc else 0,
                             onAction = {
                                 val ok = onBuyOrEquip(InventoryCategory.DICE, skin.id, skin.priceCoins)
                                 if (ok) {
                                     sound.playCoinReward()
                                     onShowMessage(if (owned) "Equipped ${skin.name} Dice!" else "Unlocked & Equipped ${skin.name}!")
                                 } else {
-                                    onShowMessage("Need ${formatCoins(skin.priceCoins)} free coins! Play matches or Spin Wheel.")
+                                    onShowMessage("Need ${formatCoins(effPrice)} free coins! Play matches or Spin Wheel.")
                                 }
                             },
                             topCornerBadge = {
@@ -195,14 +202,16 @@ fun InventoryTabScreen(
                     items(GameCatalog.tokenSkins) { skin ->
                         val owned = skin.id in profile.ownedItems || skin.priceCoins == 0
                         val equipped = profile.equippedTokenId == skin.id
+                        val effPrice = discountedPrice(skin.priceCoins)
                         InventoryItemCard(
                             name = skin.name,
                             owned = owned,
                             equipped = equipped,
-                            priceCoins = skin.priceCoins,
+                            priceCoins = effPrice,
+                            discountPct = if (!owned && skin.priceCoins > 0) totalDisc else 0,
                             onAction = {
                                 val ok = onBuyOrEquip(InventoryCategory.TOKENS, skin.id, skin.priceCoins)
-                                onShowMessage(if (ok) "Equipped ${skin.name}!" else "Need ${formatCoins(skin.priceCoins)} coins!")
+                                onShowMessage(if (ok) "Equipped ${skin.name}!" else "Need ${formatCoins(effPrice)} coins!")
                             }
                         ) {
                             Canvas(modifier = Modifier.size(48.dp)) {
@@ -229,14 +238,16 @@ fun InventoryTabScreen(
                     items(GameCatalog.boardThemes) { theme ->
                         val owned = theme.id in profile.ownedItems || theme.priceCoins == 0
                         val equipped = profile.equippedThemeId == theme.id
+                        val effPrice = discountedPrice(theme.priceCoins)
                         InventoryItemCard(
                             name = theme.name,
                             owned = owned,
                             equipped = equipped,
-                            priceCoins = theme.priceCoins,
+                            priceCoins = effPrice,
+                            discountPct = if (!owned && theme.priceCoins > 0) totalDisc else 0,
                             onAction = {
                                 val ok = onBuyOrEquip(InventoryCategory.THEMES, theme.id, theme.priceCoins)
-                                onShowMessage(if (ok) "Theme ${theme.name} applied!" else "Need ${formatCoins(theme.priceCoins)} coins!")
+                                onShowMessage(if (ok) "Theme ${theme.name} applied!" else "Need ${formatCoins(effPrice)} coins!")
                             }
                         ) {
                             Box(
@@ -265,14 +276,16 @@ fun InventoryTabScreen(
                     items(GameCatalog.avatars) { av ->
                         val owned = av.id in profile.ownedItems || av.priceCoins == 0
                         val equipped = profile.equippedAvatarId == av.id
+                        val effPrice = discountedPrice(av.priceCoins)
                         InventoryItemCard(
                             name = av.name,
                             owned = owned,
                             equipped = equipped,
-                            priceCoins = av.priceCoins,
+                            priceCoins = effPrice,
+                            discountPct = if (!owned && av.priceCoins > 0) totalDisc else 0,
                             onAction = {
                                 val ok = onBuyOrEquip(InventoryCategory.AVATARS, av.id, av.priceCoins)
-                                onShowMessage(if (ok) "Avatar updated!" else "Need ${formatCoins(av.priceCoins)} coins!")
+                                onShowMessage(if (ok) "Avatar updated!" else "Need ${formatCoins(effPrice)} coins!")
                             }
                         ) {
                             Box(
@@ -301,14 +314,16 @@ fun InventoryTabScreen(
                     items(GameCatalog.frames) { fr ->
                         val owned = fr.id in profile.ownedItems || fr.priceCoins == 0
                         val equipped = profile.equippedFrameId == fr.id
+                        val effPrice = discountedPrice(fr.priceCoins)
                         InventoryItemCard(
                             name = fr.name,
                             owned = owned,
                             equipped = equipped,
-                            priceCoins = fr.priceCoins,
+                            priceCoins = effPrice,
+                            discountPct = if (!owned && fr.priceCoins > 0) totalDisc else 0,
                             onAction = {
                                 val ok = onBuyOrEquip(InventoryCategory.FRAMES, fr.id, fr.priceCoins)
-                                onShowMessage(if (ok) "Frame equipped!" else "Need ${formatCoins(fr.priceCoins)} coins!")
+                                onShowMessage(if (ok) "Frame equipped!" else "Need ${formatCoins(effPrice)} coins!")
                             }
                         ) {
                             Box(
@@ -336,14 +351,16 @@ fun InventoryTabScreen(
                 ) {
                     items(GameCatalog.emojis) { em ->
                         val owned = em.id in profile.ownedItems || em.priceCoins == 0
+                        val effPrice = discountedPrice(em.priceCoins)
                         InventoryItemCard(
                             name = em.name,
                             owned = owned,
                             equipped = owned,
-                            priceCoins = em.priceCoins,
+                            priceCoins = effPrice,
+                            discountPct = if (!owned && em.priceCoins > 0) totalDisc else 0,
                             onAction = {
                                 val ok = onBuyOrEquip(InventoryCategory.EMOJIS, em.id, em.priceCoins)
-                                onShowMessage(if (ok) "${em.emoji} Ready in match!" else "Need ${formatCoins(em.priceCoins)} coins!")
+                                onShowMessage(if (ok) "${em.emoji} Ready in match!" else "Need ${formatCoins(effPrice)} coins!")
                             }
                         ) {
                             Text(em.emoji, fontSize = 36.sp)
@@ -362,14 +379,16 @@ fun InventoryTabScreen(
                 ) {
                     items(GameCatalog.quickChats) { qc ->
                         val owned = qc.id in profile.ownedItems || qc.priceCoins == 0
+                        val effPrice = discountedPrice(qc.priceCoins)
                         InventoryItemCard(
                             name = "Quick Chat",
                             owned = owned,
                             equipped = owned,
-                            priceCoins = qc.priceCoins,
+                            priceCoins = effPrice,
+                            discountPct = if (!owned && qc.priceCoins > 0) totalDisc else 0,
                             onAction = {
                                 val ok = onBuyOrEquip(InventoryCategory.CHAT, qc.id, qc.priceCoins)
-                                onShowMessage(if (ok) "Phrase unlocked!" else "Need ${formatCoins(qc.priceCoins)} coins!")
+                                onShowMessage(if (ok) "Phrase unlocked!" else "Need ${formatCoins(effPrice)} coins!")
                             }
                         ) {
                             Text(
@@ -394,6 +413,7 @@ private fun InventoryItemCard(
     owned: Boolean,
     equipped: Boolean,
     priceCoins: Int,
+    discountPct: Int = 0,
     onAction: () -> Unit,
     topCornerBadge: (@Composable () -> Unit)? = null,
     preview: @Composable () -> Unit
@@ -450,6 +470,7 @@ private fun InventoryItemCard(
                 text = when {
                     equipped -> "✓ EQUIPPED"
                     owned -> "EQUIP"
+                    discountPct > 0 -> "🪙 ${formatCoins(priceCoins)} (-$discountPct%)"
                     else -> "🪙 ${formatCoins(priceCoins)}"
                 },
                 color = Color.White,

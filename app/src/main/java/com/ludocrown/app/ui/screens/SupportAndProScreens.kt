@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,7 @@ fun SupportCenterScreen(
     var message by remember { mutableStateOf("") }
     var activeReplyTicketId by remember { mutableStateOf<String?>(null) }
     var replyDraft by remember { mutableStateOf("") }
+    var submitBusy by remember { mutableStateOf(false) }
 
     fun reload() {
         dbApi.fetchSupportTicketsMongo(playerId) { tickets = it }
@@ -125,27 +127,34 @@ fun SupportCenterScreen(
                         label = { Text("Describe your issue clearly...") },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    RoyalGreenPillButton("🚀 SUBMIT SUPPORT TICKET", {
-                        if (message.trim().length < 3) {
-                            onShowToast("Please describe your issue first!")
-                        } else {
-                            dbApi.createSupportTicketMongo(
-                                playerId = playerId,
-                                playerName = profile.name,
-                                category = category,
-                                refCode = refCode.trim(),
-                                subject = "$category Support",
-                                message = message.trim()
-                            ) { ok, msg ->
-                                onShowToast(msg)
-                                if (ok) {
-                                    refCode = ""
-                                    message = ""
-                                    reload()
+                    RoyalGreenPillButton(
+                        text = if (submitBusy) "⏳ SUBMITTING..." else "🚀 SUBMIT SUPPORT TICKET",
+                        enabled = !submitBusy,
+                        onClick = {
+                            if (message.trim().length < 3) {
+                                onShowToast("Please describe your issue first!")
+                            } else {
+                                submitBusy = true
+                                dbApi.createSupportTicketMongo(
+                                    playerId = playerId,
+                                    playerName = profile.name,
+                                    category = category,
+                                    refCode = refCode.trim(),
+                                    subject = "$category Support",
+                                    message = message.trim()
+                                ) { ok, msg ->
+                                    submitBusy = false
+                                    onShowToast(msg)
+                                    if (ok) {
+                                        refCode = ""
+                                        message = ""
+                                        reload()
+                                    }
                                 }
                             }
-                        }
-                    }, modifier = Modifier.fillMaxWidth())
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 // My Tickets List
@@ -204,7 +213,7 @@ fun SupportCenterScreen(
                                         )
                                         RoyalGreenPillButton("Send", {
                                             if (replyDraft.isNotBlank()) {
-                                                dbApi.replySupportTicketMongo(t.ticketId, replyDraft.trim()) { ok ->
+                                                dbApi.replySupportTicketMongo(t.ticketId, replyDraft.trim(), playerId) { ok ->
                                                     if (ok) {
                                                         replyDraft = ""
                                                         activeReplyTicketId = null
@@ -250,7 +259,7 @@ fun AppUpdateModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF030A1C).copy(alpha = 0.94f))
-            .clickable(enabled = false) {},
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(
@@ -309,7 +318,7 @@ fun MatchReconnectDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.80f))
-            .clickable(enabled = false) {},
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center
     ) {
         RoyalModalPanel(title = "⚡ RESUME ACTIVE MATCH", ribbonRed = false, modifier = Modifier.padding(22.dp)) {

@@ -6,8 +6,8 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.min
 import kotlin.math.round
@@ -22,9 +22,9 @@ data class CashSplitResult(
 
 data class CashTxnItem(
     val txnId: String,
-    val type: String, // DEPOSIT | WITHDRAW | WITHDRAW_REFUND | MATCH_ENTRY | MATCH_WIN | SIDE_BET_ENTRY | SIDE_BET_WIN | TOURNAMENT_ENTRY | TOURNAMENT_WIN | REFERRAL_BONUS | ADMIN_ADJUST
+    val type: String,
     val amountInr: Double,
-    val bucket: String, // DEPOSIT | WINNINGS | BONUS | MIXED
+    val bucket: String,
     val rakeInr: Double = 0.0,
     val note: String,
     val status: String = "SUCCESS",
@@ -90,7 +90,8 @@ data class SideBetTicket(
     val odds: Double,
     val potentialPayout: Double,
     val settled: Boolean = false,
-    val won: Boolean = false
+    val won: Boolean = false,
+    val roomCode: String = ""
 )
 
 object RmgWalletMath {
@@ -102,12 +103,6 @@ object RmgWalletMath {
         return if (rounded % 1.0 == 0.0) "₹${rounded.toInt()}" else "₹${"%.2f".format(Locale.US, rounded)}"
     }
 
-    /**
-     * Standard Indian RMG 3-bucket entry deduction:
-     * 1. Up to `bonusUsablePercent`% of entry from Bonus Cash
-     * 2. Remainder from Deposit Balance
-     * 3. Any remaining from Withdrawable Winnings Balance
-     */
     fun computeEntrySplit(
         profile: PlayerProfile,
         entryInr: Double,
@@ -146,13 +141,12 @@ object RmgWalletMath {
     }
 }
 
-/**
- * Local persistent passbook & RMG request cache — stays in lockstep with MongoDB Atlas!
- */
 class RmgRepository(context: Context) {
     private val prefs = context.getSharedPreferences("ludo_crown_rmg_v5", Context.MODE_PRIVATE)
     private val gson = Gson()
-    private val timeFmt = SimpleDateFormat("dd MMM HH:mm", Locale.US)
+    // Thread-safe java.time DateTimeFormatter (replaces non-thread-safe SimpleDateFormat!)
+    private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM HH:mm", Locale.US)
+    private val lock = Any()
 
     private val _passbook = MutableStateFlow(loadPassbook())
     val passbook: StateFlow<List<CashTxnItem>> = _passbook.asStateFlow()
@@ -163,7 +157,6 @@ class RmgRepository(context: Context) {
     private val _myWithdrawals = MutableStateFlow<List<WithdrawReqItem>>(emptyList())
     val myWithdrawals: StateFlow<List<WithdrawReqItem>> = _myWithdrawals.asStateFlow()
 
-    // Admin queues (fetched live from MongoDB when Super Admin RMG tab opens)
     private val _allDeposits = MutableStateFlow<List<DepositReqItem>>(emptyList())
     val allDeposits: StateFlow<List<DepositReqItem>> = _allDeposits.asStateFlow()
 
@@ -177,17 +170,7 @@ class RmgRepository(context: Context) {
     val kpis: StateFlow<RmgKpis> = _kpis.asStateFlow()
 
     private fun loadPassbook(): List<CashTxnItem> {
-        val raw = prefs.getString("passbook_json", null) ?: return listOf(
-            CashTxnItem(
-                txnId = "WELCOME50",
-                type = "REFERRAL_BONUS",
-                amountInr = 50.0,
-                bucket = "BONUS",
-                note = "🎁 Welcome Bonus Cash (Usable on Cash Tables!)",
-                status = "SUCCESS",
-                timeLabel = "Welcome"
-            )
-        )
+        val raw = prefs.getString("passbook_json", null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<CashTxnItem>>() {}.type
             gson.fromJson(raw, type) ?: emptyList()
@@ -207,7 +190,7 @@ class RmgRepository(context: Context) {
         note: String,
         rakeInr: Double = 0.0,
         status: String = "SUCCESS"
-    ) {
+    ) = synchronized(lock) {
         val item = CashTxnItem(
             txnId = "TXN${System.currentTimeMillis()}",
             type = type,
@@ -216,18 +199,25 @@ class RmgRepository(context: Context) {
             rakeInr = rakeInr,
             note = note,
             status = status,
-            timeLabel = timeFmt.format(Date())
+            timeLabel = try { LocalDateTime.now().format(timeFmt) } catch (_: Exception) { "Now" }
         )
         val updated = (listOf(item) + _passbook.value).take(80)
         _passbook.value = updated
         savePassbook(updated)
     }
 
-    fun replacePassbookFromMongo(list: List<CashTxnItem>) {
-        if (list.isNotEmpty()) {
-            _passbook.value = list.take(80)
-            savePassbook(_passbook.value)
-        }
+    // Always replace passbook from server (even when empty!) so previous user's ledger NEVER leaks on account switch!
+    fun replacePassbookFromMongo(list: List<CashTxnItem>) = synchronized(lock) {
+        val trimmed = list.take(80)
+        _passbook.value = trimmed
+        savePassbook(trimmed)
+    }
+
+    fun clearForAccountSwitch() = synchronized(lock) {
+        _passbook.value = emptyList()
+        _myDeposits.value = emptyList()
+        _myWithdrawals.value = emptyList()
+        prefs.edit().remove("passbook_json").apply()
     }
 
     fun updateMyDeposits(list: List<DepositReqItem>) { _myDeposits.value = list }
