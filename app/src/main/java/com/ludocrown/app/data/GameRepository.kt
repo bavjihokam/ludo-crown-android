@@ -386,8 +386,26 @@ class GameRepository(context: Context) {
         grantId in getAppliedGrantIds()
     }
 
-    fun applyDeduplicatedGrant(grantId: String, coinsDelta: Int, diamondsDelta: Int): Boolean = synchronized(grantLock) {
-        if (coinsDelta == 0 && diamondsDelta == 0) return false
+    fun applyDeduplicatedGrant(grantId: String, coinsDelta: Int, diamondsDelta: Int): Boolean {
+        return applyDeduplicatedWalletEdit(
+            grantId = grantId,
+            mode = "DELTA",
+            coinsDelta = coinsDelta,
+            diamondsDelta = diamondsDelta
+        )
+    }
+
+    fun applyDeduplicatedWalletEdit(
+        grantId: String,
+        mode: String = "DELTA",
+        coinsDelta: Int = 0,
+        diamondsDelta: Int = 0,
+        setCoins: Int? = null,
+        setDiamonds: Int? = null
+    ): Boolean = synchronized(grantLock) {
+        val isSet = mode.equals("SET", ignoreCase = true)
+        val hasWork = if (isSet) (setCoins != null || setDiamonds != null) else (coinsDelta != 0 || diamondsDelta != 0)
+        if (!hasWork) return false
         if (grantId.isNotBlank()) {
             val curIds = getAppliedGrantIds()
             if (grantId in curIds) return false
@@ -395,10 +413,17 @@ class GameRepository(context: Context) {
             prefs.edit().putString("applied_grant_ids", nextIds.joinToString(",")).apply()
         }
         updateProfile { cur ->
-            cur.copy(
-                coins = (cur.coins + coinsDelta).coerceAtLeast(0),
-                diamonds = (cur.diamonds + diamondsDelta).coerceAtLeast(0)
-            )
+            if (isSet) {
+                cur.copy(
+                    coins = (setCoins ?: cur.coins).coerceAtLeast(0),
+                    diamonds = (setDiamonds ?: cur.diamonds).coerceAtLeast(0)
+                )
+            } else {
+                cur.copy(
+                    coins = (cur.coins + coinsDelta).coerceAtLeast(0),
+                    diamonds = (cur.diamonds + diamondsDelta).coerceAtLeast(0)
+                )
+            }
         }
         return true
     }

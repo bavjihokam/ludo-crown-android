@@ -28,7 +28,10 @@ data class PendingGrantItem(
     val grantId: String,
     val coinsDelta: Int,
     val diamondsDelta: Int,
-    val note: String
+    val note: String,
+    val mode: String = "DELTA",
+    val setCoins: Int? = null,
+    val setDiamonds: Int? = null
 )
 
 data class RegisteredPlayerSummary(
@@ -40,7 +43,14 @@ data class RegisteredPlayerSummary(
     val gamesWon: Int,
     val gamesPlayed: Int,
     val banned: Boolean,
-    val totalCashInr: Double
+    val totalCashInr: Double,
+    val cashDeposit: Double = 0.0,
+    val cashWinnings: Double = 0.0,
+    val cashBonus: Double = 0.0,
+    val kycStatus: String = "UNVERIFIED",
+    val userCode: String = "",
+    val noAds: Boolean = false,
+    val kingPassActive: Boolean = false
 )
 
 data class ServerWalletSync(
@@ -184,7 +194,10 @@ class CloudDatabaseApi(context: Context) {
                                         grantId = go.optString("grantId", ""),
                                         coinsDelta = go.optInt("coinsDelta", 0),
                                         diamondsDelta = go.optInt("diamondsDelta", 0),
-                                        note = go.optString("note", "Admin Gift")
+                                        note = go.optString("note", "Admin Gift"),
+                                        mode = go.optString("mode", "DELTA"),
+                                        setCoins = if (go.has("setCoins") && !go.isNull("setCoins")) go.optInt("setCoins") else null,
+                                        setDiamonds = if (go.has("setDiamonds") && !go.isNull("setDiamonds")) go.optInt("setDiamonds") else null
                                     )
                                 )
                             }
@@ -230,6 +243,9 @@ class CloudDatabaseApi(context: Context) {
                         val list = mutableListOf<RegisteredPlayerSummary>()
                         for (i in 0 until arr.length()) {
                             val o = arr.getJSONObject(i)
+                            val dep = o.optDouble("cashDeposit", 0.0)
+                            val win = o.optDouble("cashWinnings", 0.0)
+                            val bon = o.optDouble("cashBonus", 0.0)
                             list.add(
                                 RegisteredPlayerSummary(
                                     playerId = o.optString("playerId", ""),
@@ -240,7 +256,14 @@ class CloudDatabaseApi(context: Context) {
                                     gamesWon = o.optInt("gamesWon", 0),
                                     gamesPlayed = o.optInt("gamesPlayed", 0),
                                     banned = o.optBoolean("banned", false),
-                                    totalCashInr = o.optDouble("cashDeposit", 0.0) + o.optDouble("cashWinnings", 0.0) + o.optDouble("cashBonus", 0.0)
+                                    totalCashInr = dep + win + bon,
+                                    cashDeposit = dep,
+                                    cashWinnings = win,
+                                    cashBonus = bon,
+                                    kycStatus = o.optString("kycStatus", "UNVERIFIED"),
+                                    userCode = o.optString("userCode", ""),
+                                    noAds = o.optBoolean("noAds", false),
+                                    kingPassActive = o.optBoolean("kingPassActive", false)
                                 )
                             )
                         }
@@ -286,6 +309,90 @@ class CloudDatabaseApi(context: Context) {
                 }
             } catch (_: Exception) {
                 onDone(false, "")
+            }
+        }
+    }
+
+    fun adminEditUserWalletInMongo(
+        targetPlayerId: String,
+        mode: String, // "SET" or "DELTA"
+        coins: Int? = null,
+        diamonds: Int? = null,
+        cashDeposit: Double? = null,
+        cashWinnings: Double? = null,
+        cashBonus: Double? = null,
+        kycStatus: String? = null,
+        noAds: Boolean? = null,
+        kingPassActive: Boolean? = null,
+        reason: String = "Android Admin Wallet Edit",
+        onDone: (ok: Boolean, grantId: String, updated: RegisteredPlayerSummary?, errMsg: String) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val isSet = mode.equals("SET", ignoreCase = true)
+                val body = JSONObject().apply {
+                    put("playerId", targetPlayerId)
+                    put("mode", if (isSet) "SET" else "DELTA")
+                    if (isSet) {
+                        if (coins != null) put("setCoins", coins.coerceAtLeast(0))
+                        if (diamonds != null) put("setDiamonds", diamonds.coerceAtLeast(0))
+                        if (cashDeposit != null) put("setCashDeposit", cashDeposit.coerceAtLeast(0.0))
+                        if (cashWinnings != null) put("setCashWinnings", cashWinnings.coerceAtLeast(0.0))
+                        if (cashBonus != null) put("setCashBonus", cashBonus.coerceAtLeast(0.0))
+                    } else {
+                        if (coins != null) put("coinsDelta", coins)
+                        if (diamonds != null) put("diamondsDelta", diamonds)
+                        if (cashDeposit != null) put("cashDepositDelta", cashDeposit)
+                        if (cashWinnings != null) put("cashWinningsDelta", cashWinnings)
+                        if (cashBonus != null) put("cashBonusDelta", cashBonus)
+                    }
+                    if (!kycStatus.isNullOrBlank()) put("kycStatus", kycStatus)
+                    if (noAds != null) put("noAds", noAds)
+                    if (kingPassActive != null) put("kingPassActive", kingPassActive)
+                    put("reason", reason.ifBlank { "Android Admin Wallet Edit" })
+                    put("source", "ANDROID_ADMIN")
+                }
+                val req = Request.Builder()
+                    .url("$base/api/players")
+                    .patch(body.toString().toRequestBody(jsonType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string() ?: "{}"
+                    val root = JSONObject(txt)
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        val gid = root.optJSONObject("grant")?.optString("grantId", "") ?: ""
+                        val o = root.optJSONObject("player")
+                        val summary = if (o != null) {
+                            val dep = o.optDouble("cashDeposit", 0.0)
+                            val win = o.optDouble("cashWinnings", 0.0)
+                            val bon = o.optDouble("cashBonus", 0.0)
+                            RegisteredPlayerSummary(
+                                playerId = o.optString("playerId", targetPlayerId),
+                                name = o.optString("name", "Player"),
+                                level = o.optInt("level", 1),
+                                coins = o.optInt("coins", 0),
+                                diamonds = o.optInt("diamonds", 0),
+                                gamesWon = o.optInt("gamesWon", 0),
+                                gamesPlayed = o.optInt("gamesPlayed", 0),
+                                banned = o.optBoolean("banned", false),
+                                totalCashInr = dep + win + bon,
+                                cashDeposit = dep,
+                                cashWinnings = win,
+                                cashBonus = bon,
+                                kycStatus = o.optString("kycStatus", "UNVERIFIED"),
+                                userCode = o.optString("userCode", ""),
+                                noAds = o.optBoolean("noAds", false),
+                                kingPassActive = o.optBoolean("kingPassActive", false)
+                            )
+                        } else null
+                        onDone(true, gid, summary, "")
+                    } else {
+                        onDone(false, "", null, root.optString("error", "Failed to update wallet"))
+                    }
+                }
+            } catch (e: Exception) {
+                onDone(false, "", null, e.message ?: "Network error")
             }
         }
     }

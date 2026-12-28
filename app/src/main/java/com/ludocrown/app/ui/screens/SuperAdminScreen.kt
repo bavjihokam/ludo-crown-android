@@ -57,6 +57,20 @@ fun SuperAdminConsoleScreen(
     dbPlayers: List<RegisteredPlayerSummary>,
     onRefreshDbPlayers: () -> Unit,
     onAdminGrantUser: (targetPlayerId: String, targetName: String, coinsDelta: Int, diamondsDelta: Int) -> Unit,
+    onAdminEditUserWallet: (
+        targetPlayerId: String,
+        targetName: String,
+        mode: String,
+        coins: Int?,
+        diamonds: Int?,
+        cashDeposit: Double?,
+        cashWinnings: Double?,
+        cashBonus: Double?,
+        kycStatus: String?,
+        noAds: Boolean?,
+        kingPassActive: Boolean?,
+        reason: String
+    ) -> Unit,
     onAdminToggleBanUser: (targetPlayerId: String, targetName: String, banNow: Boolean) -> Unit,
     onRefreshAdminRmg: () -> Unit,
     onAdminDepositAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
@@ -76,6 +90,7 @@ fun SuperAdminConsoleScreen(
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
     var section by remember { mutableStateOf(AdminSection.OVERVIEW) }
+    var editingWalletPlayer by remember { mutableStateOf<RegisteredPlayerSummary?>(null) }
 
     Box(
         modifier = Modifier
@@ -191,7 +206,7 @@ fun SuperAdminConsoleScreen(
                     GoldBackButton(onClick = onBack)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        OutlinedArcadeText("🛡️ SUPER ADMIN v5.2", fontSize = 16.sp, color = LudoPalette.GoldText)
+                        OutlinedArcadeText("🛡️ SUPER ADMIN v7.2", fontSize = 16.sp, color = LudoPalette.GoldText)
                         Text(
                             if (cloudState.connected) "🌐 Synced Live with Web Dashboard" else "⚡ Local Admin Mode",
                             color = if (cloudState.connected) Color(0xFF4ADE80) else Color(0xFFFACC15),
@@ -265,12 +280,17 @@ fun SuperAdminConsoleScreen(
                         deposits = allDeposits,
                         withdrawals = allWithdrawals,
                         kycs = allKycs,
-                        onRefresh = onRefreshAdminRmg,
+                        dbPlayers = dbPlayers,
+                        onRefresh = {
+                            onRefreshAdminRmg()
+                            onRefreshDbPlayers()
+                        },
                         onUpdateConfig = onUpdateConfig,
                         onDepositAction = onAdminDepositAction,
                         onWithdrawAction = onAdminWithdrawAction,
                         onKycAction = onAdminKycAction,
-                        onAdjustPlayerCash = onAdjustPlayerCash
+                        onAdjustPlayerCash = onAdjustPlayerCash,
+                        onOpenUserWalletEditor = { editingWalletPlayer = it }
                     )
                     AdminSection.LIVE_CONTROL -> LiveControlAdminTab(onOpenLiveSpectate)
                     AdminSection.LIVE_OPS -> LiveOpsAdminTab(adminConfig, onUpdateConfig)
@@ -286,6 +306,7 @@ fun SuperAdminConsoleScreen(
                         dbPlayers = dbPlayers,
                         onRefreshDbPlayers = onRefreshDbPlayers,
                         onAdminGrantUser = onAdminGrantUser,
+                        onOpenUserWalletEditor = { editingWalletPlayer = it },
                         onAdminToggleBanUser = onAdminToggleBanUser,
                         onUpdateConfig = onUpdateConfig,
                         onAdjustPlayerWallet = onAdjustPlayerWallet
@@ -294,6 +315,31 @@ fun SuperAdminConsoleScreen(
                     AdminSection.AUDIT -> SecurityAuditAdminTab(adminConfig, auditLogs, onUpdateConfig)
                 }
             }
+        }
+
+        // User-Wise 5-Bucket Wallet Editor Modal (Diamonds, Coins, Real Money Deposit, Real Cash Winnings, Bonus)
+        editingWalletPlayer?.let { targetPl ->
+            UserWalletEditDialog(
+                player = targetPl,
+                onDismiss = { editingWalletPlayer = null },
+                onSubmit = { mode, coinsVal, diamondsVal, depVal, winVal, bonVal, kycVal, noAdsVal, kingPassVal, reasonText ->
+                    onAdminEditUserWallet(
+                        targetPl.playerId,
+                        targetPl.name,
+                        mode,
+                        coinsVal,
+                        diamondsVal,
+                        depVal,
+                        winVal,
+                        bonVal,
+                        kycVal,
+                        noAdsVal,
+                        kingPassVal,
+                        reasonText
+                    )
+                    editingWalletPlayer = null
+                }
+            )
         }
     }
 }
@@ -685,57 +731,110 @@ private fun UsersModerationAdminTab(
     dbPlayers: List<RegisteredPlayerSummary>,
     onRefreshDbPlayers: () -> Unit,
     onAdminGrantUser: (targetPlayerId: String, targetName: String, coinsDelta: Int, diamondsDelta: Int) -> Unit,
+    onOpenUserWalletEditor: (RegisteredPlayerSummary) -> Unit,
     onAdminToggleBanUser: (targetPlayerId: String, targetName: String, banNow: Boolean) -> Unit,
     onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
     onAdjustPlayerWallet: (Int, Int, Int) -> Unit
 ) {
     var targetUser by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { onRefreshDbPlayers() }
 
-    AdminCard("🍃 MONGODB REGISTERED PLAYERS (${dbPlayers.size})") {
+    val filteredPlayers = remember(dbPlayers, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) dbPlayers
+        else dbPlayers.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.playerId.contains(q, ignoreCase = true) ||
+                it.userCode.contains(q, ignoreCase = true)
+        }
+    }
+
+    AdminCard("🍃 MONGODB REGISTERED PLAYERS (${dbPlayers.size}) — USER-WISE WALLET EDITOR") {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            label = { Text("🔍 Search by Name, ID or LC-Code") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
         RoyalBluePillButton("🔄 Refresh Registered Players", onRefreshDbPlayers, modifier = Modifier.fillMaxWidth())
-        if (dbPlayers.isEmpty()) {
-            Text("No players loaded yet. Tap Refresh to pull from MongoDB Atlas.", color = Color(0xFF93C5FD), fontSize = 11.sp)
+        if (filteredPlayers.isEmpty()) {
+            Text(
+                if (dbPlayers.isEmpty()) "No players loaded yet. Tap Refresh to pull from MongoDB Atlas." else "No matching player found.",
+                color = Color(0xFF93C5FD),
+                fontSize = 11.sp
+            )
         } else {
-            dbPlayers.forEach { pl ->
-                Row(
+            filteredPlayers.forEach { pl ->
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(if (pl.banned) Color(0xFF450A0A) else Color(0xFF071333))
-                        .border(1.dp, if (pl.banned) Color(0xFFEF4444) else Color(0xFF1E3A8A), RoundedCornerShape(10.dp))
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .border(1.dp, if (pl.banned) Color(0xFFEF4444) else Color(0xFF1E3A8A), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "${pl.name} (${pl.playerId})${if (pl.banned) " 🚫" else ""}",
-                            color = LudoPalette.GoldText,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            "Lv.${pl.level} • W:${pl.gamesWon}/${pl.gamesPlayed} • 🪙${formatCoins(pl.coins)} • 💵₹${pl.totalCashInr.toInt()}",
-                            color = Color(0xFFBFDBFE),
-                            fontSize = 10.sp
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${pl.name}${if (pl.userCode.isNotBlank()) " [${pl.userCode}]" else ""}${if (pl.banned) " 🚫" else ""}",
+                                color = LudoPalette.GoldText,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                "${pl.playerId} • Lv.${pl.level} • W:${pl.gamesWon}/${pl.gamesPlayed} • KYC:${pl.kycStatus}",
+                                color = Color(0xFF93C5FD),
+                                fontSize = 10.sp
+                            )
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "🪙 ${formatCoins(pl.coins)}  •  💎 ${pl.diamonds}  •  💵 Total ₹${pl.totalCashInr.toInt()}",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        "Dep (Real Money): ₹${pl.cashDeposit.toInt()}  |  Cash (Win): ₹${pl.cashWinnings.toInt()}  |  Bon: ₹${pl.cashBonus.toInt()}",
+                        color = Color(0xFF4ADE80),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         Box(
                             modifier = Modifier
+                                .weight(1.4f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(LudoPalette.CardGoldMid)
+                                .clickable { onOpenUserWalletEditor(pl) },
+                            contentAlignment = Alignment.Center
+                        ) { Text("✏️ EDIT WALLET", color = Color(0xFF111827), fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                        Box(
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .height(36.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF15803D))
-                                .clickable { onAdminGrantUser(pl.playerId, pl.name, 5000, 0) }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) { Text("+5K 🪙", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                                .clickable { onAdminGrantUser(pl.playerId, pl.name, 5000, 0) },
+                            contentAlignment = Alignment.Center
+                        ) { Text("+5K 🪙", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
                         Box(
                             modifier = Modifier
+                                .weight(0.8f)
+                                .height(36.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (pl.banned) Color(0xFF047857) else Color(0xFFDC2626))
-                                .clickable { onAdminToggleBanUser(pl.playerId, pl.name, !pl.banned) }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) { Text(if (pl.banned) "UNBAN" else "BAN", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                                .clickable { onAdminToggleBanUser(pl.playerId, pl.name, !pl.banned) },
+                            contentAlignment = Alignment.Center
+                        ) { Text(if (pl.banned) "UNBAN" else "BAN", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp) }
                     }
                 }
             }
@@ -903,12 +1002,14 @@ private fun RmgCashAdminTab(
     deposits: List<DepositReqItem>,
     withdrawals: List<WithdrawReqItem>,
     kycs: List<KycReqItem>,
+    dbPlayers: List<RegisteredPlayerSummary>,
     onRefresh: () -> Unit,
     onUpdateConfig: (String, String, (AdminLiveConfig) -> AdminLiveConfig) -> Unit,
     onDepositAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
     onWithdrawAction: (reqId: String, playerId: String, amount: Double, action: String) -> Unit,
     onKycAction: (playerId: String, action: String) -> Unit,
-    onAdjustPlayerCash: (depositDelta: Double, winningsDelta: Double, bonusDelta: Double) -> Unit
+    onAdjustPlayerCash: (depositDelta: Double, winningsDelta: Double, bonusDelta: Double) -> Unit,
+    onOpenUserWalletEditor: (RegisteredPlayerSummary) -> Unit
 ) {
     var upiDraft by remember(cfg.adminUpiId) { mutableStateOf(cfg.adminUpiId) }
     var nameDraft by remember(cfg.adminUpiName) { mutableStateOf(cfg.adminUpiName) }
@@ -1000,6 +1101,41 @@ private fun RmgCashAdminTab(
         }
     }
 
+    AdminCard("💼 USER-WISE DIAMONDS, REAL MONEY & REAL CASH EDITOR (${dbPlayers.size} USERS)") {
+        if (dbPlayers.isEmpty()) {
+            Text("Tap Refresh above to load MongoDB users and edit anyone's Diamonds, Real Money (Deposit), or Real Cash (Winnings).", color = Color(0xFF93C5FD), fontSize = 11.sp)
+        } else {
+            dbPlayers.take(8).forEach { pl ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF071333))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(pl.name, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                        Text(
+                            "💎${pl.diamonds} • Dep ₹${pl.cashDeposit.toInt()} • Cash ₹${pl.cashWinnings.toInt()} • Bon ₹${pl.cashBonus.toInt()}",
+                            color = Color(0xFF4ADE80),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(LudoPalette.CardGoldMid)
+                            .clickable { onOpenUserWalletEditor(pl) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) { Text("✏️ EDIT", color = Color(0xFF111827), fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                }
+            }
+        }
+    }
+
     AdminCard("💰 INSTANT INR WALLET ADJUST (THIS DEVICE)") {
         Text(
             "Dep ${RmgWalletMath.formatInr(profile.cashDeposit)} • Win ${RmgWalletMath.formatInr(profile.cashWinnings)} • Bon ${RmgWalletMath.formatInr(profile.cashBonus)}",
@@ -1087,5 +1223,320 @@ private fun RmgMiniStat(label: String, value: String, modifier: Modifier = Modif
     ) {
         Text(value, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 14.sp)
         Text(label, color = Color(0xFFBFDBFE), fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun UserWalletEditDialog(
+    player: RegisteredPlayerSummary,
+    onDismiss: () -> Unit,
+    onSubmit: (
+        mode: String,
+        coins: Int?,
+        diamonds: Int?,
+        cashDeposit: Double?,
+        cashWinnings: Double?,
+        cashBonus: Double?,
+        kycStatus: String?,
+        noAds: Boolean?,
+        kingPassActive: Boolean?,
+        reason: String
+    ) -> Unit
+) {
+    var editMode by remember(player.playerId) { mutableStateOf("SET") } // "SET" or "DELTA"
+    var diamondsDraft by remember(player.playerId) { mutableStateOf(player.diamonds.toString()) }
+    var coinsDraft by remember(player.playerId) { mutableStateOf(player.coins.toString()) }
+    var depositDraft by remember(player.playerId) { mutableStateOf(player.cashDeposit.toInt().toString()) }
+    var winningsDraft by remember(player.playerId) { mutableStateOf(player.cashWinnings.toInt().toString()) }
+    var bonusDraft by remember(player.playerId) { mutableStateOf(player.cashBonus.toInt().toString()) }
+    var kycDraft by remember(player.playerId) { mutableStateOf(player.kycStatus.ifBlank { "UNVERIFIED" }) }
+    var noAdsDraft by remember(player.playerId) { mutableStateOf(player.noAds) }
+    var kingPassDraft by remember(player.playerId) { mutableStateOf(player.kingPassActive) }
+    var reasonDraft by remember(player.playerId) { mutableStateOf("Admin User-Wise Wallet Update") }
+
+    fun switchMode(next: String) {
+        editMode = next
+        if (next == "SET") {
+            diamondsDraft = player.diamonds.toString()
+            coinsDraft = player.coins.toString()
+            depositDraft = player.cashDeposit.toInt().toString()
+            winningsDraft = player.cashWinnings.toInt().toString()
+            bonusDraft = player.cashBonus.toInt().toString()
+        } else {
+            diamondsDraft = "0"
+            coinsDraft = "0"
+            depositDraft = "0"
+            winningsDraft = "0"
+            bonusDraft = "0"
+        }
+    }
+
+    fun filterNum(raw: String, allowDecimal: Boolean): String {
+        val sb = StringBuilder()
+        var dotSeen = false
+        for (c in raw) {
+            if (c.isDigit()) sb.append(c)
+            else if (allowDecimal && c == '.' && !dotSeen) {
+                dotSeen = true
+                sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.80f))
+            .clickable(onClick = onDismiss)
+            .imePadding()
+            .padding(14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF0A1B44))
+                .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(18.dp))
+                .clickable(enabled = false) {}
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("💼 EDIT USER WALLET", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 15.sp)
+                    Text(
+                        "${player.name} (${player.playerId})${if (player.userCode.isNotBlank()) " • ${player.userCode}" else ""}",
+                        color = Color(0xFF93C5FD),
+                        fontSize = 11.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFDC2626))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) { Text("✕", color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp) }
+            }
+
+            // Current Live 5-Bucket Summary
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF071333))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    "Current: 🪙 ${formatCoins(player.coins)}  •  💎 ${player.diamonds}",
+                    color = LudoPalette.GoldText,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 12.sp
+                )
+                Text(
+                    "💵 Real Money (Dep): ₹${player.cashDeposit.toInt()}  •  🏆 Real Cash (Win): ₹${player.cashWinnings.toInt()}  •  🎁 Bon: ₹${player.cashBonus.toInt()}",
+                    color = Color(0xFF4ADE80),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+
+            // Mode Switcher (SET EXACT vs ADD/DEDUCT)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                val isSet = editMode == "SET"
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSet) LudoPalette.CardGoldMid else Color(0xFF13295C))
+                        .border(1.5.dp, if (isSet) Color.White else Color(0xFF334155), RoundedCornerShape(10.dp))
+                        .clickable { switchMode("SET") },
+                    contentAlignment = Alignment.Center
+                ) { Text("✏️ SET EXACT", color = if (isSet) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (!isSet) Color(0xFF15803D) else Color(0xFF13295C))
+                        .border(1.5.dp, if (!isSet) Color.White else Color(0xFF334155), RoundedCornerShape(10.dp))
+                        .clickable { switchMode("DELTA") },
+                    contentAlignment = Alignment.Center
+                ) { Text("➕ / ➖ ADD/DEDUCT", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+            }
+
+            // Quick 1-Tap Presets
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "+100 💎" to { diamondsDraft = ((diamondsDraft.toIntOrNull() ?: 0) + 100).toString() },
+                    "+500 💎" to { diamondsDraft = ((diamondsDraft.toIntOrNull() ?: 0) + 500).toString() },
+                    "+₹100 Dep" to { depositDraft = ((depositDraft.toDoubleOrNull() ?: 0.0) + 100).toInt().toString() },
+                    "+₹500 Dep" to { depositDraft = ((depositDraft.toDoubleOrNull() ?: 0.0) + 500).toInt().toString() },
+                    "+₹500 Cash" to { winningsDraft = ((winningsDraft.toDoubleOrNull() ?: 0.0) + 500).toInt().toString() },
+                    "+₹100 Bon" to { bonusDraft = ((bonusDraft.toDoubleOrNull() ?: 0.0) + 100).toInt().toString() }
+                ).forEach { (lbl, act) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1E3A8A))
+                            .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .clickable(onClick = act)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) { Text(lbl, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                }
+            }
+
+            // 5 Editable Numeric Inputs
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = diamondsDraft,
+                    onValueChange = { diamondsDraft = filterNum(it, false) },
+                    label = { Text(if (editMode == "SET") "💎 Diamonds" else "💎 +/- Amt") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = coinsDraft,
+                    onValueChange = { coinsDraft = filterNum(it, false) },
+                    label = { Text(if (editMode == "SET") "🪙 Coins" else "🪙 +/- Amt") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = depositDraft,
+                    onValueChange = { depositDraft = filterNum(it, true) },
+                    label = { Text(if (editMode == "SET") "💵 Real Money (Dep ₹)" else "💵 Dep ₹ +/-") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = winningsDraft,
+                    onValueChange = { winningsDraft = filterNum(it, true) },
+                    label = { Text(if (editMode == "SET") "🏆 Real Cash (Win ₹)" else "🏆 Cash ₹ +/-") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = bonusDraft,
+                onValueChange = { bonusDraft = filterNum(it, true) },
+                label = { Text(if (editMode == "SET") "🎁 Bonus Cash (₹)" else "🎁 Bonus ₹ +/-") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // KYC Quick Chips + VIP Flags
+            Text("🪪 KYC Status:", color = Color(0xFFBFDBFE), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf("UNVERIFIED", "PENDING", "VERIFIED", "REJECTED").forEach { st ->
+                    val sel = kycDraft.equals(st, true)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) Color(0xFF15803D) else Color(0xFF071333))
+                            .border(1.dp, if (sel) Color.White else Color(0xFF334155), RoundedCornerShape(8.dp))
+                            .clickable { kycDraft = st }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text(st.take(6), color = Color.White, fontWeight = FontWeight.Black, fontSize = 9.sp) }
+                }
+            }
+            AdminSwitchRow("🚫 No Ads Active", noAdsDraft) { noAdsDraft = it }
+            AdminSwitchRow("👑 Crown Pass VIP", kingPassDraft) { kingPassDraft = it }
+
+            OutlinedTextField(
+                value = reasonDraft,
+                onValueChange = { reasonDraft = it },
+                label = { Text("📝 Audit / Passbook Reason") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Save / Credit / Deduct Action Buttons
+            if (editMode == "SET") {
+                RoyalGreenPillButton(
+                    text = "💾 SAVE EXACT BALANCES LIVE",
+                    onClick = {
+                        onSubmit(
+                            "SET",
+                            coinsDraft.toIntOrNull() ?: player.coins,
+                            diamondsDraft.toIntOrNull() ?: player.diamonds,
+                            depositDraft.toDoubleOrNull() ?: player.cashDeposit,
+                            winningsDraft.toDoubleOrNull() ?: player.cashWinnings,
+                            bonusDraft.toDoubleOrNull() ?: player.cashBonus,
+                            kycDraft,
+                            noAdsDraft,
+                            kingPassDraft,
+                            reasonDraft.trim().ifBlank { "Admin User-Wise Wallet Edit" }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    RoyalGreenPillButton(
+                        text = "➕ CREDIT (+)",
+                        onClick = {
+                            onSubmit(
+                                "DELTA",
+                                coinsDraft.toIntOrNull() ?: 0,
+                                diamondsDraft.toIntOrNull() ?: 0,
+                                depositDraft.toDoubleOrNull() ?: 0.0,
+                                winningsDraft.toDoubleOrNull() ?: 0.0,
+                                bonusDraft.toDoubleOrNull() ?: 0.0,
+                                kycDraft,
+                                noAdsDraft,
+                                kingPassDraft,
+                                reasonDraft.trim().ifBlank { "Admin Credit" }
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0xFFDC2626))
+                            .border(1.5.dp, Color(0xFFFCA5A5), RoundedCornerShape(24.dp))
+                            .clickable {
+                                onSubmit(
+                                    "DELTA",
+                                    -(coinsDraft.toIntOrNull() ?: 0),
+                                    -(diamondsDraft.toIntOrNull() ?: 0),
+                                    -(depositDraft.toDoubleOrNull() ?: 0.0),
+                                    -(winningsDraft.toDoubleOrNull() ?: 0.0),
+                                    -(bonusDraft.toDoubleOrNull() ?: 0.0),
+                                    kycDraft,
+                                    noAdsDraft,
+                                    kingPassDraft,
+                                    reasonDraft.trim().ifBlank { "Admin Deduction" }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) { Text("➖ DEDUCT (-)", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp) }
+                }
+            }
+        }
     }
 }

@@ -89,22 +89,47 @@ class MainActivity : ComponentActivity() {
         )
         var addedCoins = 0
         var addedDiamonds = 0
+        var appliedSetEdit = false
         val notes = mutableListOf<String>()
         sync.claimedGrants.forEach { g ->
-            if (repository.applyDeduplicatedGrant(g.grantId, g.coinsDelta, g.diamondsDelta)) {
-                addedCoins += g.coinsDelta
-                addedDiamonds += g.diamondsDelta
+            if (repository.applyDeduplicatedWalletEdit(
+                    grantId = g.grantId,
+                    mode = g.mode,
+                    coinsDelta = g.coinsDelta,
+                    diamondsDelta = g.diamondsDelta,
+                    setCoins = g.setCoins,
+                    setDiamonds = g.setDiamonds
+                )
+            ) {
+                if (g.mode.equals("SET", ignoreCase = true)) {
+                    appliedSetEdit = true
+                } else {
+                    addedCoins += g.coinsDelta
+                    addedDiamonds += g.diamondsDelta
+                }
                 if (g.note.isNotBlank()) notes.add(g.note)
             }
         }
-        if (addedCoins != 0 || addedDiamonds != 0) {
-            adminRepo.logAudit("WEB_ADMIN", "DURABLE_GRANT_CLAIMED", "+$addedCoins coins, +$addedDiamonds diamonds")
-            val msg = buildString {
-                if (addedCoins != 0) append("${if (addedCoins > 0) "+" else ""}$addedCoins Coins ")
-                if (addedDiamonds != 0) append("${if (addedDiamonds > 0) "+" else ""}$addedDiamonds Diamonds ")
-                if (notes.isNotEmpty()) append("(${notes.last()})")
-            }.trim()
-            notifHelper.sendNotification("🎁 Admin Gift Received!", msg.ifBlank { "Wallet updated by Admin!" })
+        if (appliedSetEdit || addedCoins != 0 || addedDiamonds != 0) {
+            adminRepo.logAudit(
+                "WEB_ADMIN",
+                if (appliedSetEdit) "ADMIN_WALLET_EDIT_APPLIED" else "DURABLE_GRANT_CLAIMED",
+                "coins=${sync.coins}, diamonds=${sync.diamonds}, dep=₹${sync.cashDeposit}, cash=₹${sync.cashWinnings}"
+            )
+            val msg = if (appliedSetEdit) {
+                "🪙${sync.coins} • 💎${sync.diamonds} • 💵₹${(sync.cashDeposit + sync.cashWinnings + sync.cashBonus).toInt()}" +
+                    (if (notes.isNotEmpty()) " (${notes.last()})" else "")
+            } else {
+                buildString {
+                    if (addedCoins != 0) append("${if (addedCoins > 0) "+" else ""}$addedCoins Coins ")
+                    if (addedDiamonds != 0) append("${if (addedDiamonds > 0) "+" else ""}$addedDiamonds Diamonds ")
+                    if (notes.isNotEmpty()) append("(${notes.last()})")
+                }.trim()
+            }
+            notifHelper.sendNotification(
+                if (appliedSetEdit) "💼 Admin Updated Your Wallet!" else "🎁 Admin Gift Received!",
+                msg.ifBlank { "Wallet updated by Admin!" }
+            )
         }
     }
 
@@ -218,7 +243,7 @@ class MainActivity : ComponentActivity() {
         }
         cloudManager.onRemoteCashSyncReceived = { pid, message ->
             val myId = repository.profile.value.linkedEmail.ifBlank { repository.profile.value.name }
-            if (pid.equals(myId, ignoreCase = true) || pid == "ALL") {
+            if (pid.equals(myId, ignoreCase = true) || pid.equals(repository.profile.value.name, ignoreCase = true) || pid == "ALL") {
                 dbApi.refreshPlayerRmgData(myId) { deps, wdrs, txns, wallet ->
                     rmgRepo.updateMyDeposits(deps)
                     rmgRepo.updateMyWithdrawals(wdrs)
@@ -227,7 +252,9 @@ class MainActivity : ComponentActivity() {
                         repository.applyServerWallet(it.cashDeposit, it.cashWinnings, it.cashBonus, it.kycStatus, it.referralCode)
                     }
                 }
-                notifHelper.sendNotification("💵 Cash Wallet Updated!", message)
+                // Also immediately claim any pending Admin Coins/Diamonds/Cash edit from MongoDB!
+                refreshFromCloudNow(forceConfigFromMongo = false)
+                notifHelper.sendNotification("💼 Wallet Updated by Admin!", message)
             }
         }
         cloudManager.ensureConnected()
@@ -462,10 +489,15 @@ private fun LudoCrownApp(
             dbApi.syncPlayerToMongo(repo.profile.value, repo.getAppliedGrantIds(), repo.deviceId) { sync ->
                 onApplyServerSync(sync)
                 if (sync.claimedGrants.isNotEmpty()) {
-                    val totC = sync.claimedGrants.sumOf { it.coinsDelta }
-                    val totD = sync.claimedGrants.sumOf { it.diamondsDelta }
-                    if (totC != 0 || totD != 0) {
-                        toastMsg = "🎁 Admin Credit: +$totC 🪙${if (totD != 0) " +$totD 💎" else ""}!"
+                    val hasSet = sync.claimedGrants.any { it.mode.equals("SET", true) }
+                    if (hasSet) {
+                        toastMsg = "💼 Admin Updated Wallet: 🪙${sync.coins} • 💎${sync.diamonds} • 💵₹${(sync.cashDeposit + sync.cashWinnings + sync.cashBonus).toInt()}"
+                    } else {
+                        val totC = sync.claimedGrants.sumOf { it.coinsDelta }
+                        val totD = sync.claimedGrants.sumOf { it.diamondsDelta }
+                        if (totC != 0 || totD != 0) {
+                            toastMsg = "🎁 Admin Credit: ${if (totC >= 0) "+" else ""}$totC 🪙${if (totD != 0) " ${if (totD >= 0) "+" else ""}$totD 💎" else ""}!"
+                        }
                     }
                 }
             }
@@ -499,7 +531,7 @@ private fun LudoCrownApp(
     }
 
     // Periodically send live telemetry heartbeat to Web Admin Dashboard
-    LaunchedEffect(cloudState.connected, profile.coins, profile.gamesWon) {
+    LaunchedEffect(cloudState.connected, profile.coins, profile.diamonds, profile.gamesWon) {
         if (cloudState.connected) {
             cloudManager.publishAdminTelemetry(
                 playerName = profile.name,
@@ -507,7 +539,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "7.1.0"
+                version = "7.2.0"
             )
         }
     }
@@ -821,6 +853,62 @@ private fun LudoCrownApp(
                                 toastMsg = "🪙 Credited +$coinsD Coins to $targetName!"
                             } else {
                                 toastMsg = "⚠️ Failed to update $targetName in MongoDB"
+                            }
+                        }
+                    },
+                    onAdminEditUserWallet = { targetPid, targetName, mode, coinsVal, diamondsVal, depVal, winVal, bonVal, kycVal, noAdsVal, kingPassVal, reasonText ->
+                        dbApi.adminEditUserWalletInMongo(
+                            targetPlayerId = targetPid,
+                            mode = mode,
+                            coins = coinsVal,
+                            diamonds = diamondsVal,
+                            cashDeposit = depVal,
+                            cashWinnings = winVal,
+                            cashBonus = bonVal,
+                            kycStatus = kycVal,
+                            noAds = noAdsVal,
+                            kingPassActive = kingPassVal,
+                            reason = reasonText
+                        ) { ok, grantId, updated, errMsg ->
+                            if (ok) {
+                                val u = updated
+                                val summary = if (u != null) {
+                                    "🪙${u.coins} • 💎${u.diamonds} • Dep ₹${u.cashDeposit.toInt()} • Cash ₹${u.cashWinnings.toInt()} • Bon ₹${u.cashBonus.toInt()}"
+                                } else "Wallet updated!"
+                                cloudManager.publishCashSyncPush(targetPid, "💼 Admin Updated Wallet: $summary")
+                                if (!mode.equals("SET", true) && grantId.isNotBlank() && ((coinsVal ?: 0) != 0 || (diamondsVal ?: 0) != 0)) {
+                                    cloudManager.publishRemoteGrant(targetPid, coinsVal ?: 0, diamondsVal ?: 0, reasonText, grantId)
+                                }
+                                if (targetPid.equals(playerId, true) || targetPid.equals(profile.name, true)) {
+                                    if (grantId.isNotBlank()) {
+                                        repo.applyDeduplicatedWalletEdit(
+                                            grantId = grantId,
+                                            mode = mode,
+                                            coinsDelta = if (mode.equals("SET", true)) 0 else (coinsVal ?: 0),
+                                            diamondsDelta = if (mode.equals("SET", true)) 0 else (diamondsVal ?: 0),
+                                            setCoins = if (mode.equals("SET", true)) coinsVal else null,
+                                            setDiamonds = if (mode.equals("SET", true)) diamondsVal else null
+                                        )
+                                    }
+                                    if (u != null) {
+                                        repo.updateProfile { cur ->
+                                            cur.copy(
+                                                cashDeposit = u.cashDeposit.coerceAtLeast(0.0),
+                                                cashWinnings = u.cashWinnings.coerceAtLeast(0.0),
+                                                cashBonus = u.cashBonus.coerceAtLeast(0.0),
+                                                kycStatus = u.kycStatus.ifBlank { cur.kycStatus },
+                                                noAds = u.noAds,
+                                                kingPassActive = u.kingPassActive
+                                            )
+                                        }
+                                    }
+                                    refreshMyRmg()
+                                }
+                                adminRepo.logAudit("ANDROID_ADMIN", "USER_WALLET_EDIT", "$targetName ($targetPid): $summary")
+                                dbApi.fetchAllPlayersFromMongo { list -> dbPlayers = list }
+                                toastMsg = "✅ Updated $targetName: $summary"
+                            } else {
+                                toastMsg = "⚠️ ${errMsg.ifBlank { "Failed to update $targetName" }}"
                             }
                         }
                     },
