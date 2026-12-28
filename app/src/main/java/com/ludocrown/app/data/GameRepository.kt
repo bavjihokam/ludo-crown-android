@@ -134,6 +134,33 @@ class GameRepository(context: Context) {
         }
     }
 
+    // --- Signed Session Auth Token & First-Launch Gate / Switch Account ---
+    fun getAuthToken(): String = prefs.getString("auth_token", "") ?: ""
+
+    fun saveAuthToken(token: String) {
+        prefs.edit().putString("auth_token", token).apply()
+    }
+
+    fun hasPassedAuthGate(): Boolean {
+        return prefs.getBoolean("auth_gate_passed", false) || _profile.value.linkedEmail.isNotBlank()
+    }
+
+    fun markAuthGatePassed(passed: Boolean = true) {
+        prefs.edit().putBoolean("auth_gate_passed", passed).apply()
+    }
+
+    fun logoutAndResetForSwitch() {
+        prefs.edit()
+            .remove("auth_token")
+            .remove("applied_grant_ids")
+            .putBoolean("auth_gate_passed", false)
+            .apply()
+        clearLocalMatchRecovery()
+        val freshGuest = PlayerProfile(name = "Guest_${(100..999).random()}")
+        _profile.value = freshGuest
+        saveProfile(freshGuest)
+    }
+
     fun saveMatchRecovery(roomCode: String, launchJson: String, stateJson: String) {
         prefs.edit()
             .putString("rec_room_code", roomCode)

@@ -85,6 +85,18 @@ class CloudDatabaseApi(context: Context) {
     private val _status = MutableStateFlow(DbSyncStatus(apiBaseUrl = initialUrl))
     val status: StateFlow<DbSyncStatus> = _status.asStateFlow()
 
+    @Volatile private var sessionAuthToken: String = ""
+
+    fun setAuthToken(token: String) {
+        sessionAuthToken = token.trim()
+    }
+
+    private fun Request.Builder.withBearer(): Request.Builder {
+        val tok = sessionAuthToken
+        if (tok.isNotBlank()) header("Authorization", "Bearer $tok")
+        return this
+    }
+
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     fun setBaseUrl(url: String) {
@@ -1429,7 +1441,8 @@ class CloudDatabaseApi(context: Context) {
         deviceId: String,
         oldPlayerId: String,
         profile: PlayerProfile,
-        onResult: (ok: Boolean, msg: String, playerObj: JSONObject?) -> Unit
+        securityAnswer: String = "",
+        onResult: (ok: Boolean, msg: String, authToken: String, playerObj: JSONObject?) -> Unit
     ) {
         val base = _status.value.apiBaseUrl
         scope.launch {
@@ -1441,6 +1454,7 @@ class CloudDatabaseApi(context: Context) {
                     put("name", name)
                     put("deviceId", deviceId)
                     put("oldPlayerId", oldPlayerId)
+                    if (securityAnswer.isNotBlank()) put("securityAnswer", securityAnswer)
                     put("coins", profile.coins)
                     put("diamonds", profile.diamonds)
                     put("level", profile.level)
@@ -1449,18 +1463,85 @@ class CloudDatabaseApi(context: Context) {
                     put("gamesWon", profile.gamesWon)
                     put("captures", profile.captures)
                 }
-                val req = Request.Builder().url("$base/api/auth").post(body.toString().toRequestBody(jsonType)).build()
+                val req = Request.Builder().url("$base/api/auth").withBearer().post(body.toString().toRequestBody(jsonType)).build()
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string() ?: "{}"
                     val root = JSONObject(txt)
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
-                        onResult(true, root.optString("message", "Success!"), root.optJSONObject("player"))
+                        val tok = root.optString("authToken", "")
+                        if (tok.isNotBlank()) setAuthToken(tok)
+                        onResult(true, root.optString("message", "Success!"), tok, root.optJSONObject("player"))
                     } else {
-                        onResult(false, root.optString("error", "Auth failed (${resp.code})"), null)
+                        onResult(false, root.optString("error", "Auth failed (${resp.code})"), "", null)
                     }
                 }
             } catch (_: Exception) {
-                onResult(false, "Network error — check internet connection", null)
+                onResult(false, "Network error — check internet connection", "", null)
+            }
+        }
+    }
+
+    fun forgotPasswordMongo(
+        identifier: String,
+        securityAnswer: String,
+        newPassword: String,
+        onResult: (ok: Boolean, msg: String, authToken: String, playerObj: JSONObject?) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "FORGOT_PASSWORD")
+                    put("identifier", identifier)
+                    put("securityAnswer", securityAnswer)
+                    put("newPassword", newPassword)
+                }
+                val req = Request.Builder().url("$base/api/auth").post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        val tok = root.optString("authToken", "")
+                        if (tok.isNotBlank()) setAuthToken(tok)
+                        onResult(true, root.optString("message", "Password reset!"), tok, root.optJSONObject("player"))
+                    } else {
+                        onResult(false, root.optString("error", "Reset failed"), "", null)
+                    }
+                }
+            } catch (_: Exception) {
+                onResult(false, "Network error", "", null)
+            }
+        }
+    }
+
+    fun changePasswordMongo(
+        identifier: String,
+        oldPassword: String,
+        newPassword: String,
+        onResult: (ok: Boolean, msg: String, newToken: String) -> Unit
+    ) {
+        val base = _status.value.apiBaseUrl
+        scope.launch {
+            try {
+                val body = JSONObject().apply {
+                    put("action", "CHANGE_PASSWORD")
+                    put("identifier", identifier)
+                    put("oldPassword", oldPassword)
+                    put("newPassword", newPassword)
+                    if (sessionAuthToken.isNotBlank()) put("authToken", sessionAuthToken)
+                }
+                val req = Request.Builder().url("$base/api/auth").withBearer().post(body.toString().toRequestBody(jsonType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string() ?: "{}")
+                    if (resp.isSuccessful && root.optBoolean("ok", false)) {
+                        val tok = root.optString("authToken", "")
+                        if (tok.isNotBlank()) setAuthToken(tok)
+                        onResult(true, root.optString("message", "Password changed!"), tok)
+                    } else {
+                        onResult(false, root.optString("error", "Failed to change password"), "")
+                    }
+                }
+            } catch (_: Exception) {
+                onResult(false, "Network error", "")
             }
         }
     }

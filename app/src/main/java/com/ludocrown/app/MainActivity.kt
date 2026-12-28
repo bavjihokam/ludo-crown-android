@@ -38,7 +38,7 @@ import com.ludocrown.app.ui.theme.LudoPalette
 import kotlinx.coroutines.delay
 
 enum class AppDestination {
-    SPLASH, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN, CASH_ARENA, CASH_WALLET, SUPPORT_CENTER, ENTERPRISE_HUB
+    SPLASH, AUTH_GATE, MAIN_SHELL, LUDO_GAME, SNAKES_LADDERS, SEVEN_UP_DOWN, TOURNAMENT, SPECTATE_OR_REPLAY, SUPER_ADMIN, CASH_ARENA, CASH_WALLET, SUPPORT_CENTER, ENTERPRISE_HUB
 }
 
 class MainActivity : ComponentActivity() {
@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
         cloudManager = CloudMultiplayerManager()
         cloudVoice = CloudVoiceManager(cloudManager)
         dbApi = CloudDatabaseApi(applicationContext)
+        dbApi.setAuthToken(repository.getAuthToken())
         notifHelper = NotificationHelper(applicationContext)
 
         dbApi.checkHealth()
@@ -506,7 +507,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "7.0.0"
+                version = "7.1.0"
             )
         }
     }
@@ -520,7 +521,7 @@ private fun LudoCrownApp(
 
     LaunchedEffect(Unit) {
         delay(950)
-        destination = AppDestination.MAIN_SHELL
+        destination = if (repo.hasPassedAuthGate()) AppDestination.MAIN_SHELL else AppDestination.AUTH_GATE
     }
 
     BackHandler(
@@ -557,8 +558,69 @@ private fun LudoCrownApp(
         }
     }
 
+    fun applyLoggedInAccount(plObj: org.json.JSONObject, authToken: String, respMsg: String) {
+        if (authToken.isNotBlank()) {
+            repo.saveAuthToken(authToken)
+            dbApi.setAuthToken(authToken)
+        }
+        repo.markAuthGatePassed(true)
+        val ownedSet = mutableSetOf<String>()
+        plObj.optJSONArray("ownedItems")?.let { arr ->
+            for (i in 0 until arr.length()) ownedSet.add(arr.optString(i))
+        }
+        repo.applyFullCloudAccount(
+            playerId = plObj.optString("playerId", profile.linkedEmail),
+            name = plObj.optString("name", profile.name),
+            userCode = plObj.optString("userCode", ""),
+            loginProvider = plObj.optString("loginProvider", "Account"),
+            coins = plObj.optInt("coins", profile.coins),
+            diamonds = plObj.optInt("diamonds", profile.diamonds),
+            level = plObj.optInt("level", profile.level),
+            xp = plObj.optInt("xp", profile.xp),
+            gamesPlayed = plObj.optInt("gamesPlayed", profile.gamesPlayed),
+            gamesWon = plObj.optInt("gamesWon", profile.gamesWon),
+            captures = plObj.optInt("captures", profile.captures),
+            noAds = plObj.optBoolean("noAds", profile.noAds),
+            kingPass = plObj.optBoolean("kingPassActive", profile.kingPassActive),
+            cashDeposit = plObj.optDouble("cashDeposit", profile.cashDeposit),
+            cashWinnings = plObj.optDouble("cashWinnings", profile.cashWinnings),
+            cashBonus = plObj.optDouble("cashBonus", profile.cashBonus),
+            kycStatus = plObj.optString("kycStatus", profile.kycStatus),
+            referralCode = plObj.optString("referralCode", profile.referralCode),
+            vipTier = plObj.optString("vipTier", "BRONZE"),
+            vipCashbackPct = plObj.optInt("vipCashbackPct", 0),
+            ownedItems = ownedSet
+        )
+        refreshMyRmg()
+        toastMsg = "🔐 $respMsg"
+        showCloudAccount = false
+        destination = AppDestination.MAIN_SHELL
+    }
+
+    fun performLogoutSwitchAccount() {
+        showSettings = false
+        showCloudAccount = false
+        dbApi.setAuthToken("")
+        repo.logoutAndResetForSwitch()
+        toastMsg = "🚪 Logged out — Login or Register another account!"
+        destination = AppDestination.AUTH_GATE
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         when (destination) {
+            AppDestination.AUTH_GATE -> {
+                AuthGateScreen(
+                    profile = profile,
+                    deviceId = repo.deviceId,
+                    dbApi = dbApi,
+                    onAuthSuccess = { plObj, tok, msg -> applyLoggedInAccount(plObj, tok, msg) },
+                    onContinueAsGuest = {
+                        repo.markAuthGatePassed(true)
+                        destination = AppDestination.MAIN_SHELL
+                    }
+                )
+            }
+
             AppDestination.SPLASH -> {
                 Box(
                     modifier = Modifier
@@ -1525,6 +1587,7 @@ private fun LudoCrownApp(
                     showSettings = false
                     destination = AppDestination.SUPPORT_CENTER
                 },
+                onLogoutSwitchAccount = { performLogoutSwitchAccount() },
                 onOpenSuperAdmin = {
                     showSettings = false
                     destination = AppDestination.SUPER_ADMIN
@@ -1667,38 +1730,9 @@ private fun LudoCrownApp(
                 dbApi = dbApi,
                 exportSyncCode = { repo.exportSyncCode() },
                 onImportSyncCode = { code -> repo.importSyncCode(code) },
-                onAuthSuccess = { plObj, respMsg ->
-                    val ownedSet = mutableSetOf<String>()
-                    plObj.optJSONArray("ownedItems")?.let { arr ->
-                        for (i in 0 until arr.length()) ownedSet.add(arr.optString(i))
-                    }
-                    repo.applyFullCloudAccount(
-                        playerId = plObj.optString("playerId", profile.linkedEmail),
-                        name = plObj.optString("name", profile.name),
-                        userCode = plObj.optString("userCode", ""),
-                        loginProvider = plObj.optString("loginProvider", "Account"),
-                        coins = plObj.optInt("coins", profile.coins),
-                        diamonds = plObj.optInt("diamonds", profile.diamonds),
-                        level = plObj.optInt("level", profile.level),
-                        xp = plObj.optInt("xp", profile.xp),
-                        gamesPlayed = plObj.optInt("gamesPlayed", profile.gamesPlayed),
-                        gamesWon = plObj.optInt("gamesWon", profile.gamesWon),
-                        captures = plObj.optInt("captures", profile.captures),
-                        noAds = plObj.optBoolean("noAds", profile.noAds),
-                        kingPass = plObj.optBoolean("kingPassActive", profile.kingPassActive),
-                        cashDeposit = plObj.optDouble("cashDeposit", profile.cashDeposit),
-                        cashWinnings = plObj.optDouble("cashWinnings", profile.cashWinnings),
-                        cashBonus = plObj.optDouble("cashBonus", profile.cashBonus),
-                        kycStatus = plObj.optString("kycStatus", profile.kycStatus),
-                        referralCode = plObj.optString("referralCode", profile.referralCode),
-                        vipTier = plObj.optString("vipTier", "BRONZE"),
-                        vipCashbackPct = plObj.optInt("vipCashbackPct", 0),
-                        ownedItems = ownedSet
-                    )
-                    refreshMyRmg()
-                    toastMsg = "🔐 $respMsg"
-                    showCloudAccount = false
-                },
+                onAuthSuccess = { plObj, tok, respMsg -> applyLoggedInAccount(plObj, tok, respMsg) },
+                onTokenRotated = { tok -> repo.saveAuthToken(tok); dbApi.setAuthToken(tok) },
+                onLogoutSwitchAccount = { performLogoutSwitchAccount() },
                 onDismiss = { showCloudAccount = false }
             )
         }

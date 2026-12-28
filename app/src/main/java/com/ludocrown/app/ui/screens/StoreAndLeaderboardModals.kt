@@ -473,13 +473,18 @@ fun CloudAccountModal(
     dbApi: CloudDatabaseApi,
     exportSyncCode: () -> String,
     onImportSyncCode: (String) -> Boolean,
-    onAuthSuccess: (org.json.JSONObject, String) -> Unit,
+    onAuthSuccess: (org.json.JSONObject, String, String) -> Unit,
+    onTokenRotated: (String) -> Unit,
+    onLogoutSwitchAccount: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var isRegister by remember { mutableStateOf(profile.linkedEmail.isBlank()) }
     var identifier by remember { mutableStateOf(profile.linkedEmail) }
     var password by remember { mutableStateOf("") }
+    var securityAnswer by remember { mutableStateOf("") }
+    var oldPass by remember { mutableStateOf("") }
+    var newPass by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf(profile.name) }
     var importCode by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
@@ -536,6 +541,14 @@ fun CloudAccountModal(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = securityAnswer,
+                        onValueChange = { securityAnswer = it },
+                        label = { Text("Recovery Word (for Forgot Password)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
                 }
                 OutlinedTextField(
                     value = identifier,
@@ -567,24 +580,74 @@ fun CloudAccountModal(
                             name = displayName.trim(),
                             deviceId = deviceId,
                             oldPlayerId = profile.linkedEmail.ifBlank { profile.name },
-                            profile = profile
-                        ) { ok, respMsg, plObj ->
+                            profile = profile,
+                            securityAnswer = securityAnswer.trim()
+                        ) { ok, respMsg, tok, plObj ->
                             busy = false
                             msg = respMsg
                             if (ok && plObj != null) {
-                                onAuthSuccess(plObj, respMsg)
+                                onAuthSuccess(plObj, tok, respMsg)
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                if (profile.linkedEmail.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("🔐 CHANGE PASSWORD", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = oldPass,
+                            onValueChange = { oldPass = it },
+                            label = { Text("Old Pass") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = newPass,
+                            onValueChange = { newPass = it },
+                            label = { Text("New Pass") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    RoyalBluePillButton("🔑 UPDATE PASSWORD", {
+                        dbApi.changePasswordMongo(profile.linkedEmail, oldPass.trim(), newPass.trim()) { ok, rMsg, newTok ->
+                            msg = rMsg
+                            if (ok) {
+                                oldPass = ""
+                                newPass = ""
+                                if (newTok.isNotBlank()) onTokenRotated(newTok)
+                            }
+                        }
+                    }, modifier = Modifier.fillMaxWidth())
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(Color(0xFFB91C1C))
+                        .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(21.dp))
+                        .clickable(onClick = onLogoutSwitchAccount),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("🚪 LOGOUT / SWITCH ACCOUNT", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                }
+
                 if (msg.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     Text(msg, color = LudoPalette.GoldText, fontSize = 12.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 RoyalBluePillButton(
                     text = "📋 COPY BACKUP SYNC CODE",
                     onClick = {

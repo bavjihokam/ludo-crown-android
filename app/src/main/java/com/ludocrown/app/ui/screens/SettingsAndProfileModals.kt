@@ -50,6 +50,7 @@ fun SettingsModal(
     onOpenSpectate: () -> Unit,
     onOpenEnterpriseHub: () -> Unit,
     onOpenSupport: () -> Unit,
+    onLogoutSwitchAccount: () -> Unit,
     onOpenSuperAdmin: () -> Unit,
     onOpenRules: () -> Unit,
     onDismiss: () -> Unit
@@ -88,6 +89,7 @@ fun SettingsModal(
                 SettingsRow(t("spectate_live"), "Watch 📺", onOpenSpectate)
                 SettingsRow("Pro Hub (Scratch/Clubs/Partner)", "Open 👑", onOpenEnterpriseHub)
                 SettingsRow("Help & Support", "Ticket 🎧", onOpenSupport)
+                SettingsRow("Switch Account / Logout", "Logout 🚪", onLogoutSwitchAccount)
                 SettingsRow(t("game_rules"), "Rules", onOpenRules)
                 Spacer(Modifier.height(6.dp))
                 Box(
