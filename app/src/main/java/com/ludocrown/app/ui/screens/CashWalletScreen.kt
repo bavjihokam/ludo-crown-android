@@ -121,11 +121,11 @@ fun CashWalletScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Header
+            // Frosted Luxury Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0B1C45))
+                    .background(Brush.verticalGradient(listOf(LudoPalette.HeaderTop, LudoPalette.HeaderBottom)))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -134,52 +134,78 @@ fun CashWalletScreen(
                     GoldBackButton(onClick = onBack)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        OutlinedArcadeText("💵 REAL CASH WALLET", fontSize = 17.sp, color = LudoPalette.GoldText)
-                        Text("100% Secure UPI • MongoDB Synced", color = Color(0xFF4ADE80), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        OutlinedArcadeText("ROYAL CASH VAULT", fontSize = 17.sp, color = LudoPalette.GoldGlow)
+                        Text("100% Verified UPI • MongoDB Atlas Synced", color = Color(0xFF4ADE80), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF15803D))
-                        .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brush.verticalGradient(listOf(LudoPalette.PillGreenTop, LudoPalette.PillGreenBottom)))
+                        .border(1.5.dp, Color(0xFFBBF7D0), RoundedCornerShape(12.dp))
                         .clickable { onRefreshWallet(); onShowToast("🔄 Synced ₹ Wallet from MongoDB!") }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text("🔄 Sync", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
                 }
             }
 
-            // 3-Bucket Hero Balance Banner
-            Column(
+            // Luxury Metallic Emerald-Gold 3-Bucket VIP Vault Card
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFF064E3B), Color(0xFF065F46), Color(0xFF047857))))
-                    .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF042F2E), Color(0xFF065F46), Color(0xFF047857), Color(0xFF064E3B))
+                        )
+                    )
+                    .border(
+                        2.dp,
+                        Brush.horizontalGradient(listOf(LudoPalette.GoldDeep, LudoPalette.GoldGlow, LudoPalette.GoldBorder, LudoPalette.GoldDeep)),
+                        RoundedCornerShape(20.dp)
+                    )
             ) {
-                Text("TOTAL PLAYABLE BALANCE", color = Color(0xFFA7F3D0), fontSize = 10.sp, fontWeight = FontWeight.Black)
-                OutlinedArcadeText(RmgWalletMath.formatInr(profile.totalCashInr), fontSize = 28.sp, color = LudoPalette.GoldText)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Top Glass Specular Reflection Band
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent)))
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    WalletBucketChip("📥 Deposit", RmgWalletMath.formatInr(profile.cashDeposit), Color(0xFF1D4ED8), Modifier.weight(1f))
-                    WalletBucketChip("🏆 Winnings", RmgWalletMath.formatInr(profile.cashWinnings), Color(0xFF15803D), Modifier.weight(1f))
-                    WalletBucketChip("🎁 Bonus", RmgWalletMath.formatInr(profile.cashBonus), Color(0xFFB45309), Modifier.weight(1f))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RoyalRupeeBadge(sizeDp = 18.dp)
+                        Text("TOTAL PLAYABLE BALANCE", color = Color(0xFFD1FAE5), fontSize = 10.5.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    OutlinedArcadeText(RmgWalletMath.formatInr(profile.totalCashInr), fontSize = 30.sp, color = LudoPalette.GoldGlow)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WalletBucketChip("📥 Deposit", RmgWalletMath.formatInr(profile.cashDeposit), Color(0xFF1D4ED8), Modifier.weight(1f))
+                        WalletBucketChip("🏆 Winnings", RmgWalletMath.formatInr(profile.cashWinnings), Color(0xFF059669), Modifier.weight(1f))
+                        WalletBucketChip("🎁 Bonus", RmgWalletMath.formatInr(profile.cashBonus), Color(0xFFD97706), Modifier.weight(1f))
+                    }
                 }
             }
 
-            // 4-Tab Bar
+            // Sleek Segmented 4-Tab Pill Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF061334))
+                    .border(1.dp, LudoPalette.GlassBorderSoft, RoundedCornerShape(14.dp))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 WalletTab.entries.forEach { t ->
                     val sel = tab == t
@@ -188,15 +214,18 @@ fun CashWalletScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) LudoPalette.CardGoldMid else Color(0xFF0B1C45))
-                            .border(1.5.dp, if (sel) Color.White else LudoPalette.GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .background(
+                                if (sel) Brush.verticalGradient(listOf(LudoPalette.CardGoldTop, LudoPalette.CardGoldBottom))
+                                else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                            )
+                            .border(1.2.dp, if (sel) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
                             .clickable { tab = t }
                             .padding(vertical = 7.dp)
                     ) {
                         Text(t.icon, fontSize = 14.sp)
                         Text(
                             t.label,
-                            color = if (sel) Color(0xFF111827) else Color.White,
+                            color = if (sel) Color(0xFF111827) else Color(0xFFBFDBFE),
                             fontWeight = FontWeight.Black,
                             fontSize = 10.sp,
                             maxLines = 1

@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -763,7 +767,7 @@ fun LudoGameScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            if (voiceState.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            if (voiceState.speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                             contentDescription = "Speaker",
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
@@ -795,93 +799,112 @@ fun LudoGameScreen(
                 }
             }
 
-            // Status Banner Pill
+            // Frosted Glass Status Banner Pill
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF06163B).copy(alpha = 0.9f))
-                    .border(1.2.dp, LudoPalette.GoldBorder.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xD9051232), Color(0xEB0E2761), Color(0xD9051232))))
+                    .border(1.4.dp, LudoPalette.GoldBorder.copy(alpha = 0.8f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 5.dp)
             ) {
-                Text(match.bannerText, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(match.bannerText, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            // CENTER BOARD CANVAS (15x15 Classic OR 5P Pentagon OR 6P Hexagon!)
+            // SCULPTED ROYAL WALNUT & BRUSHED GOLD 3D BOARD FRAME!
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .shadow(10.dp, RoundedCornerShape(10.dp))
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(3.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center
+                    .shadow(16.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(LudoPalette.BoardFrameOuter, LudoPalette.BoardFrameMid, LudoPalette.BoardFrameOuter)
+                        )
+                    )
+                    .border(
+                        2.5.dp,
+                        Brush.verticalGradient(listOf(LudoPalette.GoldGlow, LudoPalette.GoldBorder, LudoPalette.GoldDeep)),
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(5.dp)
             ) {
-                if (match.arms == 4) {
-                    Classic15x15BoardCanvas(
-                        match = match,
-                        boardTheme = boardTheme,
-                        tokenShapeKey = tokenSkin.shapeKey,
-                        onTokenTap = { tokenId -> triggerMove(tokenId, false) }
-                    )
-                } else {
-                    RadialPolygonBoardCanvas(
-                        match = match,
-                        boardTheme = boardTheme,
-                        tokenShapeKey = tokenSkin.shapeKey,
-                        onTokenTap = { tokenId -> triggerMove(tokenId, false) }
-                    )
-                }
-
-                // Exact Ludo King "GAME START" Banner Overlay!
-                if (showGameStartBanner) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.74f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF040D24), Color(0xFF0F2963), Color(0xFF040D24))))
-                            .border(2.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(8.dp))
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        OutlinedArcadeText("GAME START", fontSize = 26.sp, color = LudoPalette.GoldText)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(11.dp))
+                        .border(1.5.dp, LudoPalette.GoldGlow.copy(alpha = 0.85f), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (match.arms == 4) {
+                        Classic15x15BoardCanvas(
+                            match = match,
+                            boardTheme = boardTheme,
+                            tokenShapeKey = tokenSkin.shapeKey,
+                            onTokenTap = { tokenId -> triggerMove(tokenId, false) }
+                        )
+                    } else {
+                        RadialPolygonBoardCanvas(
+                            match = match,
+                            boardTheme = boardTheme,
+                            tokenShapeKey = tokenSkin.shapeKey,
+                            onTokenTap = { tokenId -> triggerMove(tokenId, false) }
+                        )
                     }
-                }
 
-                // Capture Burst Overlay
-                if (captureFlashText != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFFDC2626).copy(alpha = 0.92f))
-                            .border(2.dp, Color.White, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
-                    ) {
-                        OutlinedArcadeText(captureFlashText!!, fontSize = 22.sp, color = LudoPalette.GoldText)
-                    }
-                }
-
-                // Animated Multi-Particle Flying Emoji Burst
-                if (floatingReaction != null) {
-                    val burstOffsetY by animateFloatAsState(
-                        targetValue = -32f,
-                        animationSpec = tween(1400),
-                        label = "emojiFly"
-                    )
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .offset(y = burstOffsetY.dp)
-                    ) {
-                        Text(floatingReaction!!.second, fontSize = 44.sp)
+                    // Exact Ludo King "GAME START" Banner Overlay!
+                    if (showGameStartBanner) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFF0F172A).copy(alpha = 0.90f))
-                                .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .fillMaxWidth(0.76f)
+                                .shadow(12.dp, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Brush.horizontalGradient(listOf(Color(0xFF040D24), Color(0xFF163D8F), Color(0xFF040D24))))
+                                .border(2.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(12.dp))
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(floatingReaction!!.first, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                            OutlinedArcadeText("GAME START", fontSize = 26.sp, color = LudoPalette.GoldGlow)
+                        }
+                    }
+
+                    // Capture Burst Overlay
+                    if (captureFlashText != null) {
+                        Box(
+                            modifier = Modifier
+                                .shadow(10.dp, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFFEF4444), Color(0xFF991B1B))))
+                                .border(2.dp, LudoPalette.GoldGlow, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
+                        ) {
+                            OutlinedArcadeText(captureFlashText!!, fontSize = 22.sp, color = LudoPalette.GoldGlow)
+                        }
+                    }
+
+                    // Animated Multi-Particle Flying Emoji Burst
+                    if (floatingReaction != null) {
+                        val burstOffsetY by animateFloatAsState(
+                            targetValue = -32f,
+                            animationSpec = tween(1400),
+                            label = "emojiFly"
+                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .offset(y = burstOffsetY.dp)
+                        ) {
+                            Text(floatingReaction!!.second, fontSize = 44.sp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF0F172A).copy(alpha = 0.90f))
+                                    .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(floatingReaction!!.first, color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -1014,7 +1037,7 @@ fun LudoGameScreen(
                         )
                     }
                     Icon(
-                        Icons.Default.Chat,
+                        Icons.AutoMirrored.Filled.Chat,
                         contentDescription = "Quick Chat",
                         tint = LudoPalette.GoldText,
                         modifier = Modifier
@@ -1406,17 +1429,25 @@ private fun PlayerHudPod(
     modifier: Modifier = Modifier
 ) {
     val avatar = GameCatalog.avatars[player.avatarIndex % GameCatalog.avatars.size]
+    val clampedTimer = turnTimeFraction.coerceIn(0f, 1f)
+    val timerColor = when {
+        clampedTimer < 0.30f -> Color(0xFFEF4444)
+        clampedTimer < 0.55f -> Color(0xFFF59E0B)
+        else -> LudoPalette.GoldGlow
+    }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .shadow(if (isActive) 10.dp else 3.dp, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 if (isActive) Brush.horizontalGradient(listOf(player.color.primary, player.color.dark))
-                else Brush.horizontalGradient(listOf(Color(0xFF0A1D4D), Color(0xFF061336)))
+                else Brush.horizontalGradient(listOf(Color(0xE60B2054), Color(0xE6051130)))
             )
             .border(
-                width = if (isActive) 2.5.dp else 1.5.dp,
-                color = if (isActive) LudoPalette.GoldGlow else player.color.primary.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(12.dp)
+                width = if (isActive) 2.2.dp else 1.3.dp,
+                brush = if (isActive) Brush.horizontalGradient(listOf(LudoPalette.GoldGlow, Color.White, LudoPalette.GoldGlow))
+                else Brush.horizontalGradient(listOf(player.color.primary.copy(alpha = 0.65f), player.color.primary.copy(alpha = 0.25f))),
+                shape = RoundedCornerShape(14.dp)
             )
             .clickable(enabled = canRoll, onClick = onRollClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1426,41 +1457,43 @@ private fun PlayerHudPod(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(Color(avatar.bgHex))
-                    .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(8.dp)),
+                    .border(1.8.dp, if (isActive) LudoPalette.GoldGlow else LudoPalette.GoldBorder.copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(avatar.emoji, fontSize = 18.sp)
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(7.dp))
             Column {
                 Text(
                     text = player.name,
                     color = Color.White,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (isActive) {
+                    Spacer(Modifier.height(2.dp))
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.9f)
-                            .height(5.dp)
+                            .fillMaxWidth(0.92f)
+                            .height(6.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(Color.Black.copy(alpha = 0.45f))
+                            .background(Color.Black.copy(alpha = 0.50f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .fillMaxWidth(turnTimeFraction.coerceIn(0f, 1f))
-                                .background(LudoPalette.GoldText)
+                                .fillMaxWidth(clampedTimer)
+                                .background(timerColor)
                         )
                     }
                     if (canRoll) {
-                        Text("TAP DICE!", color = LudoPalette.GoldText, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                        Spacer(Modifier.height(1.dp))
+                        Text("TAP DICE!", color = LudoPalette.GoldGlow, fontSize = 9.sp, fontWeight = FontWeight.Black)
                     }
                 } else if (player.teamId >= 0) {
                     Text(if (player.teamId == 0) "TEAM A" else "TEAM B", color = Color(0xFFBFDBFE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -1468,20 +1501,28 @@ private fun PlayerHudPod(
             }
         }
 
-        // Interactive 3D Dice Box!
+        // Raised 3D Interactive Dice Dock
         Box(
             modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (isActive) Color(0xFF06163B) else Color(0xFF0A1D4D).copy(alpha = 0.5f))
-                .border(2.dp, if (canRoll) LudoPalette.GoldGlow else Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                .size(50.dp)
+                .shadow(if (canRoll) 8.dp else 2.dp, RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (isActive) Brush.verticalGradient(listOf(Color(0xFF0E2A69), Color(0xFF040F2D)))
+                    else Brush.verticalGradient(listOf(Color(0x880A1D4D), Color(0x8805102E)))
+                )
+                .border(
+                    width = if (canRoll) 2.2.dp else 1.2.dp,
+                    color = if (canRoll) LudoPalette.GoldGlow else Color.White.copy(alpha = 0.25f),
+                    shape = RoundedCornerShape(12.dp)
+                )
                 .clickable(enabled = canRoll, onClick = onRollClick),
             contentAlignment = Alignment.Center
         ) {
             DiceFaceCanvas(
                 value = diceValue,
                 skin = diceSkin,
-                sizeDp = 38.dp,
+                sizeDp = 39.dp,
                 rotationDeg = diceRotation
             )
         }
@@ -1554,20 +1595,27 @@ private fun Classic15x15BoardCanvas(
             }
         }
 
-        // 3. Draw 4 Star Safe Squares (indices 8, 21, 34, 47)
+        // 3. Draw 4 Sculpted Star Safe Squares (indices 8, 21, 34, 47) + Start Cell Stars
+        listOf(0, 13, 26, 39).forEach { idx ->
+            val (cx, cy) = LudoEngine.classicOuterCoords[idx]
+            val center = Offset((cx + 0.5f) * cell, (cy + 0.5f) * cell)
+            drawStarPath(center, cell * 0.34f, Color.White.copy(alpha = 0.85f), strokeOnly = false)
+        }
         listOf(8, 21, 34, 47).forEach { idx ->
             val (cx, cy) = LudoEngine.classicOuterCoords[idx]
             val center = Offset((cx + 0.5f) * cell, (cy + 0.5f) * cell)
-            drawStarPath(center, cell * 0.38f, Color(0xFF334155), strokeOnly = true)
+            drawCircle(Color(0x28F59E0B), radius = cell * 0.42f, center = center)
+            drawStarPath(center, cell * 0.36f, Color(0xFFB45309), strokeOnly = false)
+            drawStarPath(center, cell * 0.36f, Color(0xFF451A03), strokeOnly = true)
         }
 
-        // 4. Draw 4 Corner 6x6 Home Yards
+        // 4. Draw 4 Corner 6x6 Luxury Home Yards
         drawClassicYard(0, 0, cell, LudoColor.RED)
         drawClassicYard(9, 0, cell, LudoColor.GREEN)
         drawClassicYard(0, 9, cell, LudoColor.BLUE)
         drawClassicYard(9, 9, cell, LudoColor.YELLOW)
 
-        // 5. Center 3x3 Finish Triangles
+        // 5. Center 3x3 Royal Finish Triangles + Central Gold Medallion
         val cLeft = 6f * cell
         val cRight = 9f * cell
         val cTop = 6f * cell
@@ -1578,7 +1626,14 @@ private fun Classic15x15BoardCanvas(
         drawTriangle(Offset(cLeft, cTop), Offset(cLeft, cBottom), cMid, LudoColor.RED.primary)
         drawTriangle(Offset(cLeft, cBottom), Offset(cRight, cBottom), cMid, LudoColor.BLUE.primary)
         drawTriangle(Offset(cRight, cTop), Offset(cRight, cBottom), cMid, LudoColor.YELLOW.primary)
-        drawRect(gridCol, Offset(cLeft, cTop), Size(3 * cell, 3 * cell), style = Stroke(width = 1.6.dp.toPx()))
+        drawRect(Color(0xFFB45309), Offset(cLeft, cTop), Size(3 * cell, 3 * cell), style = Stroke(width = 2.dp.toPx()))
+        drawCircle(
+            brush = Brush.radialGradient(listOf(Color(0xFFFFF59D), Color(0xFFFACC15), Color(0xFFB45309)), center = cMid, radius = cell * 0.58f),
+            radius = cell * 0.54f,
+            center = cMid
+        )
+        drawCircle(Color(0xFF451A03), radius = cell * 0.54f, center = cMid, style = Stroke(width = 1.4.dp.toPx()))
+        drawStarPath(cMid, cell * 0.34f, Color(0xFF451A03))
 
         // 6. Group tokens by board position so overlapping tokens fan out cleanly!
         clickableTargets.clear()
@@ -1648,16 +1703,49 @@ private fun DrawScope.drawClassicYard(colStart: Int, rowStart: Int, cell: Float,
     val x = colStart * cell
     val y = rowStart * cell
     val yardSize = 6 * cell
-    drawRect(color.primary, Offset(x, y), Size(yardSize, yardSize))
-    drawRect(Color(0xFF1F2937), Offset(x, y), Size(yardSize, yardSize), style = Stroke(1.5.dp.toPx()))
-    val pad = cell * 0.9f
-    drawRect(Color.White, Offset(x + pad, y + pad), Size(yardSize - pad * 2, yardSize - pad * 2))
-    drawRect(Color(0xFF1F2937), Offset(x + pad, y + pad), Size(yardSize - pad * 2, yardSize - pad * 2), style = Stroke(1.dp.toPx()))
+    drawRect(
+        brush = Brush.linearGradient(
+            listOf(color.light.copy(alpha = 0.92f), color.primary, color.dark),
+            start = Offset(x, y),
+            end = Offset(x + yardSize, y + yardSize)
+        ),
+        topLeft = Offset(x, y),
+        size = Size(yardSize, yardSize)
+    )
+    drawRect(Color(0xFF0F172A), Offset(x, y), Size(yardSize, yardSize), style = Stroke(1.5.dp.toPx()))
+    val pad = cell * 0.85f
+    val innerSize = yardSize - pad * 2
+    val cr = CornerRadius(cell * 0.55f, cell * 0.55f)
+    // Soft inner shadow behind ivory bay
+    drawRoundRect(
+        color = Color.Black.copy(alpha = 0.22f),
+        topLeft = Offset(x + pad + 2f, y + pad + 3f),
+        size = Size(innerSize, innerSize),
+        cornerRadius = cr
+    )
+    drawRoundRect(
+        brush = Brush.verticalGradient(listOf(Color.White, Color(0xFFF8FAFC))),
+        topLeft = Offset(x + pad, y + pad),
+        size = Size(innerSize, innerSize),
+        cornerRadius = cr
+    )
+    drawRoundRect(
+        color = Color(0xFFD97706).copy(alpha = 0.65f),
+        topLeft = Offset(x + pad, y + pad),
+        size = Size(innerSize, innerSize),
+        cornerRadius = cr,
+        style = Stroke(1.4.dp.toPx())
+    )
     val slots = listOf(2f to 2f, 4f to 2f, 2f to 4f, 4f to 4f)
     slots.forEach { (sx, sy) ->
         val c = Offset(x + sx * cell, y + sy * cell)
-        drawCircle(color.primary, radius = cell * 0.52f, center = c)
-        drawCircle(Color(0xFF1F2937), radius = cell * 0.52f, center = c, style = Stroke(1.dp.toPx()))
+        drawCircle(color.primary.copy(alpha = 0.20f), radius = cell * 0.62f, center = c)
+        drawCircle(
+            brush = Brush.radialGradient(listOf(color.light, color.primary, color.dark), center = Offset(c.x - cell * 0.14f, c.y - cell * 0.14f), radius = cell * 0.65f),
+            radius = cell * 0.50f,
+            center = c
+        )
+        drawCircle(Color.White.copy(alpha = 0.85f), radius = cell * 0.50f, center = c, style = Stroke(1.3.dp.toPx()))
     }
 }
 

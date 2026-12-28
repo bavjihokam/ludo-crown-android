@@ -278,12 +278,12 @@ fun CashArenaScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top Header with live Cash Balance Chip
+            // Top Luxury Emerald-Royal Header with live Cash Balance Chip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF064E3B))
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF042F2E), Color(0xFF065F46), Color(0xFF064E3B))))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -292,39 +292,41 @@ fun CashArenaScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     GoldBackButton(onClick = onBack)
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column {
-                        OutlinedArcadeText("💵 CASH ARENA", fontSize = 15.sp, color = LudoPalette.GoldText)
+                        OutlinedArcadeText("CASH ARENA", fontSize = 16.sp, color = LudoPalette.GoldGlow)
                         Text("100% Real Players • Rake $rakePct%", color = Color(0xFFA7F3D0), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF071333))
+                        .background(Color(0xFF061334))
                         .border(1.5.dp, LudoPalette.GoldGlow, RoundedCornerShape(12.dp))
                         .clickable(onClick = onOpenWallet)
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    Text(RmgWalletMath.formatInr(profile.totalCashInr), color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 12.sp, maxLines = 1)
+                    RoyalRupeeBadge(sizeDp = 16.dp)
                     Spacer(Modifier.width(5.dp))
+                    Text(RmgWalletMath.formatInr(profile.totalCashInr), color = LudoPalette.GoldGlow, fontWeight = FontWeight.Black, fontSize = 12.sp, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF16A34A))
-                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .background(Brush.verticalGradient(listOf(LudoPalette.PillGreenTop, LudoPalette.PillGreenBottom)))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
                     ) { Text("+ ADD", color = Color.White, fontWeight = FontWeight.Black, fontSize = 9.sp, maxLines = 1, softWrap = false) }
                 }
             }
 
-            // 4 Arena Sub-Tabs
+            // Sleek Segmented 4 Arena Sub-Tabs
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF071333))
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .background(Color(0xFF061334))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 CashArenaTab.entries.forEach { t ->
@@ -334,11 +336,14 @@ fun CashArenaScreen(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) Color(0xFF16A34A) else Color(0xFF0F2557))
-                            .border(1.5.dp, if (sel) LudoPalette.GoldGlow else Color(0xFF334155), RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (sel) Brush.verticalGradient(listOf(LudoPalette.PillGreenTop, LudoPalette.PillGreenBottom))
+                                else Brush.verticalGradient(listOf(Color(0xFF0E255B), Color(0xFF09183E)))
+                            )
+                            .border(1.5.dp, if (sel) LudoPalette.GoldGlow else LudoPalette.GlassBorderSoft, RoundedCornerShape(12.dp))
                             .clickable { activeTab = t }
-                            .padding(vertical = 8.dp)
+                            .padding(vertical = 9.dp)
                     ) {
                         Text("${t.icon} ${t.label}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp, maxLines = 1)
                     }

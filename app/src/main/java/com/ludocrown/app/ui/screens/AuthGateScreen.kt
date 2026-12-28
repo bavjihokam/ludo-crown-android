@@ -65,43 +65,63 @@ fun AuthGateScreen(
             verticalArrangement = Arrangement.Center
         ) {
             LudoCrownHeroLogo()
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "🔐 SECURE ROYAL ACCOUNT • REAL CASH & MULTI-DEVICE SYNC",
-                color = LudoPalette.GoldText,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Black,
-                textAlign = TextAlign.Center
-            )
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x99061334))
+                    .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    "🔐 SECURE ROYAL ACCOUNT • REAL CASH & CLOUD SYNC",
+                    color = LudoPalette.GoldGlow,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center
+                )
+            }
             Spacer(Modifier.height(14.dp))
 
+            val fieldColors = royalTextFieldColors()
             RoyalModalPanel(
                 title = when (mode) {
-                    AuthTabMode.LOGIN -> "🔑 SIGN IN TO LUDO CROWN"
-                    AuthTabMode.REGISTER -> "✨ CREATE ROYAL ACCOUNT"
-                    AuthTabMode.FORGOT -> "🔓 RESET PASSWORD"
+                    AuthTabMode.LOGIN -> "SIGN IN TO LUDO CROWN"
+                    AuthTabMode.REGISTER -> "CREATE ROYAL ACCOUNT"
+                    AuthTabMode.FORGOT -> "RESET PASSWORD"
                 },
                 ribbonRed = true
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF061334))
+                        .border(1.dp, LudoPalette.GlassBorderSoft, RoundedCornerShape(14.dp))
+                        .padding(4.dp)
+                ) {
                     AuthTabMode.entries.forEach { t ->
                         val sel = mode == t
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) LudoPalette.CardGoldMid else Color(0xFF0A1D4D))
-                                .border(1.5.dp, if (sel) Color.White else LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
+                                .background(
+                                    if (sel) androidx.compose.ui.graphics.Brush.verticalGradient(listOf(LudoPalette.CardGoldTop, LudoPalette.CardGoldBottom))
+                                    else androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                                )
+                                .border(1.2.dp, if (sel) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
                                 .clickable { mode = t; statusMsg = ""; isError = false }
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(t.label, color = if (sel) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp, maxLines = 1)
+                            Text(t.label, color = if (sel) Color(0xFF111827) else Color(0xFFBFDBFE), fontWeight = FontWeight.Black, fontSize = 10.sp, maxLines = 1)
                         }
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
 
                 if (mode == AuthTabMode.REGISTER) {
                     OutlinedTextField(
@@ -109,6 +129,8 @@ fun AuthGateScreen(
                         onValueChange = { displayName = it.take(18) },
                         label = { Text("Player Name (e.g. Suresh)") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
@@ -119,6 +141,8 @@ fun AuthGateScreen(
                     onValueChange = { identifier = it },
                     label = { Text("Mobile Number or Email ID") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
@@ -129,6 +153,8 @@ fun AuthGateScreen(
                         onValueChange = { securityAnswer = it },
                         label = { Text(if (mode == AuthTabMode.REGISTER) "Recovery Word (e.g. City / Pet Name)" else "Your Recovery Word") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
@@ -140,6 +166,8 @@ fun AuthGateScreen(
                     label = { Text(if (mode == AuthTabMode.FORGOT) "New Password / PIN (4+ chars)" else "Password / PIN (4+ chars)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))

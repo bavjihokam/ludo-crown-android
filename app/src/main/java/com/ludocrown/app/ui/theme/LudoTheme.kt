@@ -5,74 +5,112 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 
+/**
+ * Ludo Crown v7.4 — Royal Luxury 3D Neo-Arcade Design Tokens.
+ * Deep Obsidian-Sapphire base + Brushed Metallic Gold + Frosted Glass surfaces + Vibrant Jewel Accents.
+ */
 object LudoPalette {
-    // Exact Ludo King Royal Navy & Gold Palette
-    val BgRadialCenter = Color(0xFF235DC0)
-    val BgRadialMid = Color(0xFF133B87)
-    val BgRadialEdge = Color(0xFF081B47)
+    // Deep Royal Sapphire Radial Backdrop
+    val BgRadialCenter = Color(0xFF1F54BA)
+    val BgRadialMid = Color(0xFF0E2C6E)
+    val BgRadialEdge = Color(0xFF050E26)
 
-    val HeaderTop = Color(0xFF1D4FA8)
-    val HeaderBottom = Color(0xFF0E2C6C)
-    val NavBarBg = Color(0xFF0E2B68)
-    val NavActiveTop = Color(0xFF6AB8FF)
-    val NavActiveBottom = Color(0xFF1C56B5)
+    // Frosted Glass Header & Floating Nav
+    val HeaderTop = Color(0xFF163D8F)
+    val HeaderBottom = Color(0xFF091D4B)
+    val NavBarBg = Color(0xFF08173B)
+    val NavActiveTop = Color(0xFF4CA8FF)
+    val NavActiveBottom = Color(0xFF1A54B8)
 
-    val CardBlueTop = Color(0xFF2E68CE)
-    val CardBlueBottom = Color(0xFF1A469B)
-    val CardGoldTop = Color(0xFFFFD84D)
+    // 3D Glossy Card Surfaces
+    val CardBlueTop = Color(0xFF2B67D6)
+    val CardBlueBottom = Color(0xFF12367E)
+    val CardGoldTop = Color(0xFFFFE26A)
     val CardGoldMid = Color(0xFFF6B71D)
-    val CardGoldBottom = Color(0xFFD9870A)
+    val CardGoldBottom = Color(0xFFC97807)
 
-    val ModalBgTop = Color(0xFF0E327C)
-    val ModalBgBottom = Color(0xFF041236)
-    val GoldBorder = Color(0xFFF9C93A)
-    val GoldGlow = Color(0xFFFFE57F)
-    val GoldText = Color(0xFFFFD43B)
+    // Curated Jewel Accents for Mode Cards & Highlights
+    val AccentPurpleTop = Color(0xFF7C3AED)
+    val AccentPurpleBottom = Color(0xFF3B0764)
+    val AccentRoseTop = Color(0xFFE11D48)
+    val AccentRoseBottom = Color(0xFF881337)
+    val AccentEmeraldTop = Color(0xFF10B981)
+    val AccentEmeraldBottom = Color(0xFF064E3B)
+    val AccentCyanTop = Color(0xFF0284C7)
+    val AccentCyanBottom = Color(0xFF0C4A6E)
+    val AccentAmberTop = Color(0xFFF59E0B)
+    val AccentAmberBottom = Color(0xFF92400E)
 
-    val PillBlueTop = Color(0xFF3976DB)
-    val PillBlueBottom = Color(0xFF133882)
-    val PillGreenTop = Color(0xFF72D43C)
-    val PillGreenBottom = Color(0xFF2E8B18)
+    // Obsidian-Royal Glass Modals & Surfaces
+    val ModalBgTop = Color(0xFF0E2A69)
+    val ModalBgBottom = Color(0xFF040F2D)
+    val GlassCardTop = Color(0xFF132D6B)
+    val GlassCardBottom = Color(0xFF07163B)
+    val GlassHighlight = Color(0x38FFFFFF)
+    val GlassBorderSoft = Color(0x4560A5FA)
 
-    val RibbonRedTop = Color(0xFFE53935)
-    val RibbonRedBottom = Color(0xFF8E1414)
+    // Metallic Gold System
+    val GoldBorder = Color(0xFFF8C63D)
+    val GoldGlow = Color(0xFFFFEA8A)
+    val GoldText = Color(0xFFFFD84D)
+    val GoldDeep = Color(0xFFB4690E)
 
+    // Tactile 3D Pill Buttons
+    val PillBlueTop = Color(0xFF3B82F6)
+    val PillBlueBottom = Color(0xFF133B91)
+    val PillBlueLip = Color(0xFF091E52)
+
+    val PillGreenTop = Color(0xFF4ADE80)
+    val PillGreenMid = Color(0xFF22C55E)
+    val PillGreenBottom = Color(0xFF15803D)
+    val PillGreenLip = Color(0xFF0A4722)
+
+    // Royal Crimson Ribbon
+    val RibbonRedTop = Color(0xFFEF4444)
+    val RibbonRedBottom = Color(0xFF991B1B)
+
+    // Sculpted Board Frame Wood & Gold
+    val BoardFrameOuter = Color(0xFF451A03)
+    val BoardFrameMid = Color(0xFF78350F)
+    val BoardFrameInner = Color(0xFFF59E0B)
+
+    // Utility
     val OnlineGreenDot = Color(0xFF4ADE80)
-    val DarkPillBg = Color(0xFF06163B)
+    val DarkPillBg = Color(0xFF061334)
+    val TextSecondary = Color(0xFFBFDBFE)
 }
 
 private val LudoColorScheme = darkColorScheme(
     primary = LudoPalette.GoldBorder,
     secondary = LudoPalette.CardBlueTop,
+    tertiary = LudoPalette.AccentEmeraldTop,
     background = LudoPalette.BgRadialEdge,
     surface = LudoPalette.ModalBgTop,
-    onPrimary = Color(0xFF111827),
+    surfaceVariant = LudoPalette.DarkPillBg,
+    onPrimary = Color(0xFF0F172A),
     onSecondary = Color.White,
     onBackground = Color.White,
-    onSurface = Color.White
+    onSurface = Color.White,
+    onSurfaceVariant = LudoPalette.TextSecondary
 )
 
-private val LudoTypography = Typography().let { base ->
-    base.copy(
-        displayLarge = base.displayLarge.copy(fontFamily = FontFamily.SansSerif),
-        displayMedium = base.displayMedium.copy(fontFamily = FontFamily.SansSerif),
-        displaySmall = base.displaySmall.copy(fontFamily = FontFamily.SansSerif),
-        headlineLarge = base.headlineLarge.copy(fontFamily = FontFamily.SansSerif),
-        headlineMedium = base.headlineMedium.copy(fontFamily = FontFamily.SansSerif),
-        headlineSmall = base.headlineSmall.copy(fontFamily = FontFamily.SansSerif),
-        titleLarge = base.titleLarge.copy(fontFamily = FontFamily.SansSerif),
-        titleMedium = base.titleMedium.copy(fontFamily = FontFamily.SansSerif),
-        titleSmall = base.titleSmall.copy(fontFamily = FontFamily.SansSerif),
-        bodyLarge = base.bodyLarge.copy(fontFamily = FontFamily.SansSerif),
-        bodyMedium = base.bodyMedium.copy(fontFamily = FontFamily.SansSerif),
-        bodySmall = base.bodySmall.copy(fontFamily = FontFamily.SansSerif),
-        labelLarge = base.labelLarge.copy(fontFamily = FontFamily.SansSerif),
-        labelMedium = base.labelMedium.copy(fontFamily = FontFamily.SansSerif),
-        labelSmall = base.labelSmall.copy(fontFamily = FontFamily.SansSerif)
-    )
-}
+// Clean 12/14/16/20/28sp typography scale
+private val LudoTypography = Typography(
+    headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black, fontSize = 28.sp, lineHeight = 34.sp),
+    headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, lineHeight = 30.sp),
+    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black, fontSize = 20.sp, lineHeight = 26.sp),
+    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 22.sp),
+    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp),
+    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+    labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp),
+    labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 12.sp, lineHeight = 16.sp),
+    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, lineHeight = 14.sp)
+)
 
 @Composable
 fun LudoCrownTheme(content: @Composable () -> Unit) {
