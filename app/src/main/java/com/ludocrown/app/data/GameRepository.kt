@@ -35,32 +35,56 @@ object GameCatalog {
     )
 
     val boardThemes = listOf(
-        BoardThemeItem("classic", "Classic Royal", 0xFFFFFFFF, 0xFFFFFFFF, 0xFFEFF6FF, 0xFFF7C631, 0),
-        BoardThemeItem("nature", "Nature Grove", 0xFFF0FDF4, 0xFFDCFCE7, 0xFFBBF7D0, 0xFF22C55E, 1500),
-        BoardThemeItem("egypt", "Egypt Gold", 0xFFFEFCE8, 0xFFFEF3C7, 0xFFFDE68A, 0xFFD97706, 2200),
-        BoardThemeItem("disco", "Neon Disco", 0xFF1E1B4B, 0xFF312E81, 0xFF4338CA, 0xFFE879F9, 3000),
-        BoardThemeItem("candy", "Candy Pop", 0xFFFFF1F2, 0xFFFCE7F3, 0xFFFBCFE8, 0xFFEC4899, 2500),
-        BoardThemeItem("cricket", "Cricket Pitch", 0xFFECFCCB, 0xFFD9F99D, 0xFFBEF264, 0xFF15803D, 3200)
+        BoardThemeItem("classic", "Classic", 0xFFFFFFFF, 0xFFFFFFFF, 0xFFEFF6FF, 0xFFF7C631, 0),
+        BoardThemeItem("nature", "Nature", 0xFFF0FDF4, 0xFFDCFCE7, 0xFFBBF7D0, 0xFF22C55E, 1500),
+        BoardThemeItem("egypt", "Egypt", 0xFFFEFCE8, 0xFFFEF3C7, 0xFFFDE68A, 0xFFD97706, 2200),
+        BoardThemeItem("disco", "Disco", 0xFF1E1B4B, 0xFF312E81, 0xFF4338CA, 0xFFE879F9, 3000),
+        BoardThemeItem("marble", "Marble", 0xFFF5F5F4, 0xFFE7E5E4, 0xFFD6D3D1, 0xFFA8A29E, 2400),
+        BoardThemeItem("candy", "Candy", 0xFFFFF1F2, 0xFFFCE7F3, 0xFFFBCFE8, 0xFFEC4899, 2500),
+        BoardThemeItem("christmas", "Christmas", 0xFFECFDF5, 0xFFD1FAE5, 0xFFFEF2F2, 0xFFDC2626, 2800),
+        BoardThemeItem("penguin", "Penguin", 0xFFE0F2FE, 0xFFBAE6FD, 0xFF7DD3FC, 0xFF0284C7, 2800),
+        BoardThemeItem("battle", "Battle", 0xFF292524, 0xFF44403C, 0xFF57534E, 0xFFF59E0B, 3200),
+        BoardThemeItem("diwali", "Diwali", 0xFF451A03, 0xFF78350F, 0xFF92400E, 0xFFFACC15, 3200),
+        BoardThemeItem("pirate", "Pirate", 0xFF1C1917, 0xFF292524, 0xFF0C4A6E, 0xFFEAB308, 3500),
+        BoardThemeItem("alien", "Alien", 0xFF0F172A, 0xFF1E1B4B, 0xFF064E3B, 0xFF22D3EE, 3600)
     )
 
     val avatars = listOf(
-        AvatarItem("royal_king", "Maharaja", "🤴", 0xFF1D4ED8, 0),
-        AvatarItem("queen_crown", "Maharani", "👸", 0xFF9333EA, 0),
-        AvatarItem("cool_pro", "Pro Gamer", "😎", 0xFF0284C7, 600),
-        AvatarItem("ninja", "Shadow", "🥷", 0xFF1E293B, 900),
-        AvatarItem("tiger", "Royal Tiger", "🐯", 0xFFD97706, 1200),
-        AvatarItem("astronaut", "Star Ace", "👨‍🚀", 0xFF0F766E, 1500),
-        AvatarItem("dragon", "Dragon", "🐉", 0xFFB91C1C, 2000),
-        AvatarItem("lion", "King Lion", "🦁", 0xFFB45309, 2500)
+        AvatarItem("royal_king", "RAJNI", "🕶️", 0xFF1D4ED8, 0),
+        AvatarItem("queen_crown", "PARTY GIRL", "💃", 0xFF9333EA, 0),
+        AvatarItem("kitten", "KITTEN", "🐱", 0xFF0284C7, 500),
+        AvatarItem("joker", "JOKER", "🤡", 0xFFB91C1C, 600),
+        AvatarItem("teddy", "TEDDY", "🧸", 0xFFD97706, 700),
+        AvatarItem("cool_pro", "MILO", "😎", 0xFF0369A1, 800),
+        AvatarItem("sejal", "SEJAL", "👩‍🎤", 0xFFDB2777, 900),
+        AvatarItem("charlie", "CHARLIE", "🕺", 0xFF7E22CE, 900),
+        AvatarItem("tiger", "TIGER", "🐯", 0xFFEA580C, 1200),
+        AvatarItem("cricket_champ", "CRICKET CHAMP", "🏏", 0xFF15803D, 1500),
+        AvatarItem("elon", "ELON", "🧔", 0xFF334155, 1600),
+        AvatarItem("mark", "MARK", "🎩", 0xFF4338CA, 1600),
+        AvatarItem("jack", "JACK", "🏴‍☠️", 0xFF78350F, 1800),
+        AvatarItem("ninja", "ENIGMA", "🥷", 0xFF0F172A, 2000),
+        AvatarItem("fighter", "FIGHTER", "🥊", 0xFF991B1B, 2000),
+        AvatarItem("roshni", "ROSHNI", "👸", 0xFFBE185D, 2200)
     )
 
     val frames = listOf(
-        FrameItem("gold", "Classic Gold", 0xFFF7C631, 0xFFFDE047, 0),
-        FrameItem("diamond", "Diamond Frost", 0xFF38BDF8, 0xFFBAE6FD, 1000),
-        FrameItem("emerald", "Emerald Leaf", 0xFF22C55E, 0xFF86EFAC, 1400),
-        FrameItem("ruby", "Ruby Flame", 0xFFEF4444, 0xFFFCA5A5, 1800),
-        FrameItem("royal_purple", "Emperor", 0xFFA855F7, 0xFFE9D5FF, 2400),
-        FrameItem("champion", "Champion", 0xFFF59E0B, 0xFFFEF08A, 3200)
+        FrameItem("gold", "DEFAULT", 0xFFFFFFFF, 0xFFE2E8F0, 0),
+        FrameItem("king", "KING", 0xFFF7C631, 0xFFFDE047, 0),
+        FrameItem("king_pass", "KING PASS+", 0xFFEAB308, 0xFFFEF08A, 1200),
+        FrameItem("carnival", "CARNIVAL", 0xFFA855F7, 0xFF38BDF8, 1200),
+        FrameItem("emerald", "ELVES", 0xFF22C55E, 0xFF86EFAC, 1400),
+        FrameItem("candy", "CANDY", 0xFFEF4444, 0xFFFBCFE8, 1500),
+        FrameItem("rocket", "ROCKET", 0xFF6366F1, 0xFF93C5FD, 1600),
+        FrameItem("diamond", "SNOW MAN", 0xFF38BDF8, 0xFFE0F2FE, 1600),
+        FrameItem("royal_purple", "ROYAL", 0xFFD97706, 0xFFFCA5A5, 1800),
+        FrameItem("ruby", "VALENTINE", 0xFFEC4899, 0xFFF9A8D4, 1800),
+        FrameItem("balloon", "BALLOON", 0xFF14B8A6, 0xFFFDE047, 2000),
+        FrameItem("pastel", "PASTEL", 0xFFF472B6, 0xFF60A5FA, 2000),
+        FrameItem("summer", "SUMMER", 0xFFF97316, 0xFF38BDF8, 2200),
+        FrameItem("cyber", "CYBER BEAT", 0xFFC026D3, 0xFF22D3EE, 2500),
+        FrameItem("cricket", "CRICKET", 0xFF16A34A, 0xFFFACC15, 2800),
+        FrameItem("champion", "CHAMPION", 0xFFF59E0B, 0xFFFEF08A, 3200)
     )
 
     val emojis = listOf(
@@ -224,6 +248,9 @@ class GameRepository(context: Context) {
         return raw.copy(
             name = (raw.name ?: d.name).ifBlank { d.name },
             country = raw.country ?: d.country,
+            avatarImagePath = raw.avatarImagePath ?: "",
+            statusBio = raw.statusBio ?: "",
+            voiceGender = raw.voiceGender ?: "Male",
             equippedDiceId = raw.equippedDiceId ?: d.equippedDiceId,
             equippedTokenId = raw.equippedTokenId ?: d.equippedTokenId,
             equippedThemeId = raw.equippedThemeId ?: d.equippedThemeId,
@@ -273,7 +300,26 @@ class GameRepository(context: Context) {
         val raw = prefs.getString("profile_json", null) ?: return rollOverDailyCountersIfNeeded(PlayerProfile())
         return try {
             val parsed = gson.fromJson(raw, PlayerProfile::class.java) ?: return PlayerProfile()
-            rollOverDailyCountersIfNeeded(sanitizeProfile(parsed))
+            var clean = rollOverDailyCountersIfNeeded(sanitizeProfile(parsed))
+            // One-time cleanup: clear legacy fake default stats (12 played / 7 won / 19 captures) so Profile shows 100% real data
+            if (!prefs.getBoolean("real_stats_v77_migrated", false)) {
+                prefs.edit().putBoolean("real_stats_v77_migrated", true).apply()
+                if (clean.gamesPlayed == 12 && clean.gamesWon == 7 && clean.captures == 19) {
+                    clean = clean.copy(
+                        level = 1,
+                        xp = 0,
+                        gamesPlayed = 0,
+                        gamesWon = 0,
+                        twoPlayerWins = 0,
+                        fourPlayerWins = 0,
+                        captures = 0,
+                        winStreak = 0,
+                        seasonXp = if (clean.seasonXp == 350) 0 else clean.seasonXp
+                    )
+                    saveProfile(clean)
+                }
+            }
+            clean
         } catch (_: Exception) {
             PlayerProfile()
         }

@@ -14,10 +14,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +96,7 @@ object StoreCatalog {
 }
 
 /**
- * Deals & Offers 3x3 Store Shelf (NO 1-Tap Free Test Buy exploit — real Play Billing / UPI / Promo Code flow!)
+ * Deals & Offers Royal Luxury Store (v7.6.0 — Hero Deal + Category Filter + 2-Col Uniform Cards + Styled Promo Bar)
  */
 @Composable
 fun DealsAndStoreModal(
@@ -107,6 +110,7 @@ fun DealsAndStoreModal(
 ) {
     val context = LocalContext.current
     var selectedPack by remember { mutableStateOf(initialFocusSku) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=ALL, 1=COINS, 2=GEMS, 3=VIP
     var promoDraft by remember { mutableStateOf("") }
     var promoStatus by remember { mutableStateOf("") }
     var promoBusy by remember { mutableStateOf(false) }
@@ -126,10 +130,28 @@ fun DealsAndStoreModal(
         }
     }
 
+    val heroPack = remember(dynamicPacks) {
+        dynamicPacks.firstOrNull { it.skuId == "sku_mega_50off" } ?: dynamicPacks.firstOrNull()
+    }
+
+    val filteredPacks = remember(dynamicPacks, selectedTab, heroPack) {
+        when (selectedTab) {
+            1 -> dynamicPacks.filter { it.coinsGrant > 0 }
+            2 -> dynamicPacks.filter { it.diamondsGrant > 0 || it.grantSpins > 0 }
+            3 -> dynamicPacks.filter { it.grantKingPass || it.grantNoAds }
+            4 -> emptyList()
+            else -> dynamicPacks.filter { it.skuId != heroPack?.skuId }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.80f))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF060E28), Color(0xFF0B1F4E), Color(0xFF050B1E))
+                )
+            )
             .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
     ) {
         Column(
@@ -137,119 +159,464 @@ fun DealsAndStoreModal(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            RoyalModalPanel(
-                title = "Deals & Offers",
-                ribbonRed = true,
-                onClose = onDismiss,
-                modifier = Modifier.weight(1f)
+            // Top Royal Store Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF071336).copy(alpha = 0.94f))
+                    .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.35f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("🪙 ${formatCoins(profile.coins)}   💎 ${profile.diamonds}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp)
-                    if (profile.kingPassActive) {
-                        Text("👑 VIP ACTIVE", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 11.sp)
-                    } else if (profile.noAds) {
-                        Text("🚫 NO ADS", color = Color(0xFF4ADE80), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GoldBackButton(onClick = onDismiss)
+                    Column {
+                        OutlinedArcadeText("DEALS & OFFERS", fontSize = 18.sp, color = LudoPalette.GoldText)
+                        Text(
+                            if (profile.kingPassActive) "👑 Crown VIP Active" else if (profile.noAds) "🚫 Ad-Free Member" else "Official Royal Store",
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF102A63))
+                            .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text("🪙 ${formatCoins(profile.coins)}", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1E1B4B))
+                            .border(1.dp, Color(0xFF60A5FA), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text("💎 ${profile.diamonds}", color = Color(0xFFBAE6FD), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    }
+                }
+            }
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    items(dynamicPacks) { item ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Brush.verticalGradient(listOf(Color(0xFF2563EB), Color(0xFF0A1D4D))))
-                                .border(2.dp, LudoPalette.GoldBorder, RoundedCornerShape(12.dp))
-                                .clickable { selectedPack = item }
-                                .padding(6.dp)
+            // Category Filter Pills
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("🔥 ALL", "🪙 COINS", "💎 GEMS", "👑 VIP", "🎟️ CODE").forEachIndexed { idx, label ->
+                    val active = selectedTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (active) Brush.horizontalGradient(listOf(LudoPalette.CardGoldTop, LudoPalette.CardGoldBottom))
+                                else Brush.horizontalGradient(listOf(Color(0xFF102454), Color(0xFF0A183D)))
+                            )
+                            .border(
+                                1.5.dp,
+                                if (active) Color.White.copy(alpha = 0.9f) else Color(0xFF334155),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { selectedTab = idx }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            color = if (active) Color(0xFF451A03) else Color(0xFFCBD5E1),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Smooth Unified Scroll Content
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Featured Hero Deal Banner (on ALL tab)
+                if (selectedTab == 0 && heroPack != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF7C2D12), Color(0xFF991B1B), Color(0xFF4C1D95))
+                                )
+                            )
+                            .border(2.dp, LudoPalette.GoldGlow, RoundedCornerShape(20.dp))
+                            .clickable { selectedPack = heroPack }
+                            .padding(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            if (item.badge.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(Color(0xFFDC2626))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        .size(62.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.radialGradient(listOf(Color(0xFFFDE047), Color(0xFFD97706))))
+                                        .border(2.dp, Color.White, CircleShape),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(item.badge, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black)
+                                    Text(heroPack.emoji, fontSize = 32.sp)
                                 }
-                            } else {
-                                Spacer(Modifier.height(14.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFFFACC15))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            "⭐ FEATURED • ${heroPack.badge.ifBlank { "HOT DEAL" }}",
+                                            color = Color(0xFF451A03),
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 9.sp
+                                        )
+                                    }
+                                    OutlinedArcadeText(heroPack.title, fontSize = 16.sp, color = Color.White)
+                                    Text(
+                                        heroPack.subtitle,
+                                        color = Color(0xFFFDE68A),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Text(item.emoji, fontSize = 30.sp, modifier = Modifier.padding(vertical = 4.dp))
-                            Text(
-                                item.title,
-                                color = LudoPalette.GoldText,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2
-                            )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(Brush.verticalGradient(listOf(LudoPalette.PillGreenTop, LudoPalette.PillGreenBottom)))
-                                    .padding(vertical = 4.dp),
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(item.priceInr, color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                                Text(heroPack.priceInr, color = Color.White, fontWeight = FontWeight.Black, fontSize = 15.sp)
                             }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = promoDraft,
-                        onValueChange = { promoDraft = it.filter { c -> c.isLetterOrDigit() }.uppercase().take(16) },
-                        placeholder = { Text("Promo Code (e.g. KING5000)", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    RoyalGreenPillButton(
-                        text = if (promoBusy) "..." else "APPLY",
-                        enabled = !promoBusy,
-                        onClick = {
-                            if (promoDraft.isNotBlank() && !promoBusy) {
-                                promoBusy = true
-                                promoStatus = "Verifying code..."
-                                val code = promoDraft.trim()
-                                onRedeemPromoCodeAsync(code) { res ->
-                                    promoBusy = false
-                                    promoStatus = res
-                                    if (res.startsWith("🎉")) promoDraft = ""
+                // Spacious 2-Column Uniform Luxury Store Cards
+                filteredPacks.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            val cardBg = when {
+                                item.grantKingPass -> listOf(Color(0xFF581C87), Color(0xFF1E1B4B))
+                                item.diamondsGrant > 0 -> listOf(Color(0xFF0E7490), Color(0xFF0C2D48))
+                                item.grantNoAds -> listOf(Color(0xFF065F46), Color(0xFF062C24))
+                                else -> listOf(Color(0xFF1D4ED8), Color(0xFF0A1D4D))
+                            }
+                            val badgeColor = when (item.badge) {
+                                "VIP" -> Color(0xFF9333EA)
+                                "BEST VALUE" -> Color(0xFFD97706)
+                                "LIFETIME" -> Color(0xFF059669)
+                                else -> Color(0xFFDC2626)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(178.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Brush.verticalGradient(cardBg))
+                                    .border(
+                                        1.8.dp,
+                                        if (item.badge.isNotEmpty()) LudoPalette.GoldBorder else Color(0xFF3B82F6).copy(alpha = 0.6f),
+                                        RoundedCornerShape(18.dp)
+                                    )
+                                    .clickable { selectedPack = item }
+                                    .padding(10.dp)
+                            ) {
+                                if (item.badge.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(badgeColor)
+                                            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(item.badge, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black)
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.12f))
+                                            .border(1.5.dp, LudoPalette.GoldGlow.copy(alpha = 0.65f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(item.emoji, fontSize = 28.sp)
+                                    }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            item.title,
+                                            color = LudoPalette.GoldText,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Black,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            item.subtitle,
+                                            color = Color(0xFFE2E8F0),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            lineHeight = 13.sp
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Brush.verticalGradient(listOf(LudoPalette.PillGreenTop, LudoPalette.PillGreenBottom)))
+                                            .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(item.priceInr, color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                    }
                                 }
                             }
                         }
+                        if (rowItems.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                // Royal Gift Voucher & Promo Code Redeem Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF172554), Color(0xFF0A1940))))
+                        .border(1.8.dp, LudoPalette.GoldBorder, RoundedCornerShape(20.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Brush.radialGradient(listOf(Color(0xFFFDE047), Color(0xFFD97706))))
+                                .border(1.5.dp, Color.White, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) { Text("🎟️", fontSize = 22.sp) }
+                        Column {
+                            OutlinedArcadeText("REDEEM PROMO CODE", fontSize = 15.sp, color = LudoPalette.GoldText)
+                            Text("Enter official voucher code for instant Coins & Diamonds", color = Color(0xFF93C5FD), fontSize = 11.sp)
+                        }
+                    }
+
+                    fun submitPromoCode(rawCode: String) {
+                        val code = rawCode.trim().uppercase()
+                        if (code.isBlank() || promoBusy) return
+                        promoBusy = true
+                        promoDraft = code
+                        promoStatus = "⏳ Verifying $code..."
+                        onRedeemPromoCodeAsync(code) { res ->
+                            promoBusy = false
+                            promoStatus = if (res.contains("authentication required", true)) {
+                                "❌ Session expired! Please sign in again in Cloud Account to redeem codes."
+                            } else res
+                            if (res.startsWith("🎉")) promoDraft = ""
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = promoDraft,
+                        onValueChange = { promoDraft = it.filter { c -> c.isLetterOrDigit() || c == '-' || c == '_' }.uppercase().take(24) },
+                        placeholder = { Text("Enter Code (e.g. KING5000)", color = Color(0xFF94A3B8), fontSize = 13.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = LudoPalette.GoldGlow,
+                            unfocusedBorderColor = Color(0xFF3B82F6),
+                            focusedContainerColor = Color(0xFF06102A),
+                            unfocusedContainerColor = Color(0xFF06102A),
+                            cursorColor = LudoPalette.GoldGlow
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
                     )
+
+                    RoyalGreenPillButton(
+                        text = if (promoBusy) "⏳ REDEEMING..." else "🎁 REDEEM CODE NOW",
+                        enabled = !promoBusy && promoDraft.isNotBlank(),
+                        onClick = { submitPromoCode(promoDraft) },
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    )
+
+                    if (promoStatus.isNotEmpty()) {
+                        val isError = promoStatus.startsWith("❌")
+                        val isWait = promoStatus.startsWith("⏳")
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    when {
+                                        isError -> Color(0xFF7F1D1D).copy(alpha = 0.65f)
+                                        isWait -> Color(0xFF1E3A8A).copy(alpha = 0.65f)
+                                        else -> Color(0xFF14532D).copy(alpha = 0.75f)
+                                    }
+                                )
+                                .border(
+                                    1.dp,
+                                    when {
+                                        isError -> Color(0xFFF87171)
+                                        isWait -> Color(0xFF60A5FA)
+                                        else -> Color(0xFF4ADE80)
+                                    },
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                promoStatus,
+                                color = if (isError) Color(0xFFFECACA) else if (isWait) Color(0xFFBAE6FD) else Color(0xFFBBF7D0),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Active Live Promo Codes — Direct 1-Tap CLAIM!
+                    val activePromos = adminConfig.promoCodes.filter { it.active }
+                    if (activePromos.isNotEmpty()) {
+                        Text("🎁 ACTIVE OFFICIAL CODES (1-TAP CLAIM):", color = Color(0xFFFDE68A), fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        activePromos.forEach { p ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (p.redeemedByMe) Color(0xFF062C24) else Color(0xFF071333))
+                                    .border(
+                                        1.2.dp,
+                                        if (p.redeemedByMe) Color(0xFF4ADE80) else LudoPalette.GoldBorder.copy(alpha = 0.75f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable(enabled = !promoBusy) { submitPromoCode(p.code) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(p.code.uppercase(), color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                    Text(
+                                        "+${formatCoins(p.rewardCoins)} 🪙  •  +${p.rewardDiamonds} 💎",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (p.redeemedByMe) Color(0xFF14532D) else Color(0xFF16A34A))
+                                        .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        if (p.redeemedByMe) "✅ CLAIMED" else "CLAIM",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                if (promoStatus.isNotEmpty()) {
-                    Text(promoStatus, color = LudoPalette.GoldText, fontSize = 11.sp, fontWeight = FontWeight.Black)
+
+                // Free Coins Ad Banner
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.horizontalGradient(listOf(Color(0xFF1E3A8A), Color(0xFF0F766E))))
+                        .border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(16.dp))
+                        .clickable {
+                            onDismiss()
+                            onWatchRewardedAdForCoins()
+                        }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                        Text(if (adminConfig.rewardedAdsEnabled) "🎬" else "🎁", fontSize = 26.sp)
+                        Column {
+                            Text(
+                                if (adminConfig.rewardedAdsEnabled) "WATCH FREE AD" else "CLAIM FREE BONUS",
+                                color = Color.White,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                "Instant +${formatCoins(adminConfig.rewardedAdCoinPayout)} Free Coins",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFACC15))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text("CLAIM", color = Color(0xFF451A03), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
-                RoyalBluePillButton(
-                    text = if (adminConfig.rewardedAdsEnabled) "🎬 WATCH FREE AD (+${formatCoins(adminConfig.rewardedAdCoinPayout)} 🪙)" else "🎁 CLAIM FREE COINS (+${formatCoins(adminConfig.rewardedAdCoinPayout)} 🪙)",
-                    onClick = {
-                        onDismiss()
-                        onWatchRewardedAdForCoins()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                Spacer(Modifier.height(14.dp))
             }
         }
 

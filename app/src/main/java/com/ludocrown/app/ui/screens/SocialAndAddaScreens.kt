@@ -63,6 +63,8 @@ fun SocialTabScreen(
     val myPlayerId = profile.linkedEmail.ifBlank { profile.name }
     val isChatMuted = adminConfig.mutedUsernames.any { it.equals(profile.name, true) || it.equals(myPlayerId, true) }
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0=CHATS, 1=FRIENDS, 2=LAST PLAYED
+    var friendsFilterTab by remember { mutableIntStateOf(0) } // 0=Buddies, 1=Facebook, 2=Requests, 3=Blocked
+    var searchGenderFilter by remember { mutableStateOf("ALL") } // ALL | MALE | FEMALE | OTHER
     var openChatFriend by remember { mutableStateOf<FriendEntry?>(null) }
     var draftMsg by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -115,7 +117,7 @@ fun SocialTabScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header Row (Exact `06_tab_social.png` style)
+        // Exact Ludo King SOCIAL Header (Screenshots #20-#22!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -125,46 +127,98 @@ fun SocialTabScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             OutlinedArcadeText("SOCIAL", fontSize = 20.sp, color = Color.White)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF2563EB))
-                        .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
-                        .clickable { showAddDialog = true },
-                    contentAlignment = Alignment.Center
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Icon(Icons.Default.PersonAdd, contentDescription = "Add", tint = LudoPalette.GoldText, modifier = Modifier.size(20.dp))
+                    Text("💎 ${profile.diamonds}  🪙 ${formatCoins(profile.coins)}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(Color(0xFF2563EB))
-                        .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
+                        .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(9.dp))
+                        .clickable { showAddDialog = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = "Add", tint = LudoPalette.GoldText, modifier = Modifier.size(19.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFF2563EB))
+                        .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(9.dp))
                         .clickable { showSearch = !showSearch },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Search, contentDescription = "Search", tint = LudoPalette.GoldText, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Search, contentDescription = "Search", tint = LudoPalette.GoldText, modifier = Modifier.size(19.dp))
                 }
             }
         }
 
+        // Exact Ludo King SEARCH PLAYERS Panel with MALE / FEMALE / OTHER Filters (Screenshot #23!)
         if (showSearch) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0A1D4D))
+                    .border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.5f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it; if (it.length >= 2) refreshSocial(it) },
-                    placeholder = { Text("Search real players by Name or LC-ID...") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                RoyalGreenPillButton("Search", { refreshSocial(searchQuery) })
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedArcadeText("SEARCH PLAYERS", fontSize = 16.sp, color = Color.White)
+                    Text(
+                        "✖ CLOSE",
+                        color = Color(0xFFFCA5A5),
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp,
+                        modifier = Modifier.clickable { showSearch = false }
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it; if (it.length >= 2) refreshSocial(it) },
+                        placeholder = { Text("🔍 Search List (Name or LC-ID)", color = Color(0xFF64748B), fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color(0xFF0F172A),
+                            unfocusedTextColor = Color(0xFF0F172A),
+                            focusedContainerColor = Color(0xFFE0F2FE),
+                            unfocusedContainerColor = Color(0xFFE0F2FE),
+                            focusedBorderColor = LudoPalette.GoldGlow,
+                            unfocusedBorderColor = Color(0xFF60A5FA)
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    RoyalGreenPillButton("Search", { refreshSocial(searchQuery) })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("MALE" to "👤 MALE", "FEMALE" to "👩 FEMALE", "OTHER" to "🌼 OTHER").forEach { (key, lbl) ->
+                        val active = searchGenderFilter == key
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFFFEF08A) else Color(0xFFE0F2FE))
+                                .border(1.5.dp, if (active) LudoPalette.GoldBorder else Color(0xFF60A5FA), RoundedCornerShape(10.dp))
+                                .clickable { searchGenderFilter = if (active) "ALL" else key }
+                                .padding(vertical = 6.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(if (active) "🔘 $lbl" else "⚪ $lbl", color = Color(0xFF0F172A), fontWeight = FontWeight.Black, fontSize = 10.sp, maxLines = 1)
+                        }
+                    }
+                }
             }
         }
 
@@ -339,7 +393,57 @@ fun SocialTabScreen(
             ) {
                 when (selectedSubTab) {
                     0, 1 -> {
-                        if (incomingReqs.isNotEmpty()) {
+                        // Exact Ludo King FRIENDS Sub-Filter Bar: Buddies | Facebook | Requests | Blocked + Search Players Bar (Screenshot #22!)
+                        if (selectedSubTab == 1) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF0A1D4D))
+                                            .padding(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        listOf("Buddies", "Facebook", "Requests", "Blocked").forEachIndexed { fIdx, fLabel ->
+                                            val fSel = friendsFilterTab == fIdx
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (fSel) Color(0xFF38BDF8) else Color.Transparent)
+                                                    .clickable { friendsFilterTab = fIdx }
+                                                    .padding(vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    if (fIdx == 2 && incomingReqs.isNotEmpty()) "$fLabel (${incomingReqs.size})" else fLabel,
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFFE0F2FE))
+                                            .border(1.5.dp, Color(0xFF60A5FA), RoundedCornerShape(10.dp))
+                                            .clickable { showSearch = true }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Text("🔍  Search Players", color = Color(0xFF64748B), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (incomingReqs.isNotEmpty() && (selectedSubTab == 0 || friendsFilterTab == 0 || friendsFilterTab == 2)) {
                             item {
                                 Text("📩 INCOMING FRIEND REQUESTS (${incomingReqs.size})", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 11.sp)
                             }
@@ -402,16 +506,37 @@ fun SocialTabScreen(
                         if (filteredFriends.isEmpty() && incomingReqs.isEmpty()) {
                             item {
                                 Column(
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF0A1D4D)).border(1.dp, LudoPalette.GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(14.dp)).padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text("🤝 100% REAL FRIENDS LIST", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 13.sp)
-                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        "Zero fake bots! Tap + or Search above to add real Ludo Crown players by Name or LC-ID (Your ID: ${profile.userCode.ifBlank { profile.name }}).",
-                                        color = Color(0xFFBFDBFE),
-                                        fontSize = 11.sp,
+                                        if (selectedSubTab == 0) "You have no chat messages" else "You have no game friends",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 16.sp,
                                         textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        "INVITE & ADD FRIEND",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 18.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        "TO CHAT 💬   TO TALK 📞\n& PLAY",
+                                        color = Color(0xFFE2E8F0),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 15.sp,
+                                        textAlign = TextAlign.Center,
+                                        lineHeight = 22.sp
+                                    )
+                                    Text(
+                                        "Your Player ID: ${profile.userCode.ifBlank { profile.name }}",
+                                        color = Color(0xFF93C5FD),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
@@ -484,9 +609,37 @@ fun SocialTabScreen(
                     }
 
                     2 -> {
+                        // Exact Ludo King LAST PLAYED Golden GAME HISTORY Header (Screenshot #21!)
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Brush.verticalGradient(listOf(LudoPalette.CardGoldTop, LudoPalette.CardGoldBottom)))
+                                    .border(1.5.dp, Color(0xFFFEF08A), RoundedCornerShape(10.dp))
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("📝  ", fontSize = 18.sp)
+                                OutlinedArcadeText("GAME HISTORY", fontSize = 16.sp, color = Color.White)
+                            }
+                        }
                         if (history.isEmpty()) {
                             item {
-                                Text("Play a match to see your Last Played opponents here!", color = Color(0xFFBFDBFE), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(24.dp))
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    Text(
+                                        "No online games played. Join a match to find players",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 16.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         } else {
                             items(history) { h ->

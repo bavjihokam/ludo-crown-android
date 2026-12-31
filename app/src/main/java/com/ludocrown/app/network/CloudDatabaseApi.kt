@@ -490,8 +490,9 @@ class CloudDatabaseApi(context: Context) {
                 client.newCall(req).execute().use { resp ->
                     val root = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && root.optBoolean("ok", false)) {
-                        val coins = root.optInt("coins", 0)
-                        val diamonds = root.optInt("diamonds", 0)
+                        val promoObj = root.optJSONObject("promo")
+                        val coins = (promoObj?.optInt("rewardCoins", -1)?.takeIf { it >= 0 }) ?: root.optInt("coins", 0)
+                        val diamonds = (promoObj?.optInt("rewardDiamonds", -1)?.takeIf { it >= 0 }) ?: root.optInt("diamonds", 0)
                         val grantId = root.optString("grantId", "")
                         onMain { onResult(true, coins, diamonds, grantId, "Promo redeemed! +$coins 🪙 +$diamonds 💎") }
                     } else {

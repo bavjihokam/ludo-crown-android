@@ -1,8 +1,10 @@
 package com.ludocrown.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -51,7 +53,15 @@ fun SevenUpDownScreen(
     var cashBet by remember { mutableIntStateOf(50) }
     var selectedZone by remember { mutableIntStateOf(2) } // 0=DOWN, 1=SEVEN, 2=UP
     var rolling by remember { mutableStateOf(false) }
+    var showExitConfirm by remember { mutableStateOf(false) }
     var resultMsg by remember { mutableStateOf("Pick Down / Lucky 7 / Up & Roll!") }
+
+    BackHandler {
+        if (!rolling) {
+            sound.playButtonClick()
+            showExitConfirm = !showExitConfirm
+        }
+    }
 
     val diceSkin = remember(profile.equippedDiceId) {
         GameCatalog.diceSkins.firstOrNull { it.id == profile.equippedDiceId } ?: GameCatalog.diceSkins.first()
@@ -75,7 +85,12 @@ fun SevenUpDownScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                GoldBackButton(onClick = { if (!rolling) onBack() })
+                GoldBackButton(onClick = {
+                    if (!rolling) {
+                        sound.playButtonClick()
+                        showExitConfirm = true
+                    }
+                })
                 OutlinedArcadeText("7 UP DOWN", fontSize = 20.sp, color = LudoPalette.GoldText)
                 Box(
                     modifier = Modifier
@@ -262,11 +277,11 @@ fun SevenUpDownScreen(
                                     val payout = round(lockedCashStake * mult * 100.0) / 100.0
                                     val rake = (gross - payout).coerceAtLeast(0.0)
                                     onCashBetWin(payout, rake, lockedCashStake.toDouble(), pickName, mult)
-                                    sound.playCoinReward()
+                                    sound.playCashWin()
                                     resultMsg = "🎉 CASH WIN! Total $sum — Credited ${RmgWalletMath.formatInr(payout)} to Winnings!"
                                 } else {
                                     onCashBetLoss(lockedCashStake.toDouble(), pickName)
-                                    sound.playCapture()
+                                    sound.playDefeat()
                                     resultMsg = "Total was $sum — Lost ₹$lockedCashStake. Try again!"
                                 }
                             } else {
@@ -277,7 +292,7 @@ fun SevenUpDownScreen(
                                     resultMsg = "🎉 JACKPOT! Total $sum — Won +${formatCoins(profit)} 🪙!"
                                 } else {
                                     onCoinsDelta(-lockedCoinStake)
-                                    sound.playCapture()
+                                    sound.playDefeat()
                                     resultMsg = "Total was $sum — Better luck next roll!"
                                 }
                             }
@@ -288,6 +303,55 @@ fun SevenUpDownScreen(
                 },
                 modifier = Modifier.fillMaxWidth(0.88f).height(52.dp)
             )
+        }
+
+        if (showExitConfirm) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
+                contentAlignment = Alignment.Center
+            ) {
+                RoyalModalPanel(
+                    title = "⚠️ EXIT 7 UP DOWN?",
+                    ribbonRed = true,
+                    onClose = { showExitConfirm = false },
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Text(
+                        text = "Kya aap sach mein 7 Up Down table chhod kar Home jaana chahte hain?",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        RoyalGreenPillButton("▶ STAY", {
+                            sound.playButtonClick()
+                            showExitConfirm = false
+                        }, modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(23.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFFEF4444), Color(0xFFB91C1C))))
+                                .border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(23.dp))
+                                .clickable {
+                                    sound.playButtonClick()
+                                    showExitConfirm = false
+                                    onBack()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedArcadeText("🚪 YES, EXIT", fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }

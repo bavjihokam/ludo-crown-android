@@ -364,6 +364,7 @@ private fun LudoCrownApp(
 
     var destination by remember { mutableStateOf(AppDestination.SPLASH) }
     var selectedTab by remember { mutableStateOf(BottomTab.HOME) }
+    var eventsInitialSubView by remember { mutableStateOf("hub") }
     var inventoryInitialCat by remember { mutableStateOf(InventoryCategory.DICE) }
     var activeSetupModal by remember { mutableStateOf(ActiveSetupModal.NONE) }
     var activeMatchConfig by remember { mutableStateOf<GameLaunchConfig?>(null) }
@@ -1569,7 +1570,11 @@ private fun LudoCrownApp(
                                     if (!adminConfig.featureSnakesLadders) { toastMsg = "🚧 Snakes & Ladders disabled by Admin"; return@HomeLobbyContent }
                                     sound.playButtonClick(); destination = AppDestination.SNAKES_LADDERS
                                 },
-                                onSeasonClaimClick = { sound.playButtonClick(); selectedTab = BottomTab.EVENT },
+                                onSeasonClaimClick = {
+                                    sound.playButtonClick()
+                                    eventsInitialSubView = "season"
+                                    selectedTab = BottomTab.EVENT
+                                },
                                 onFreeCoinsAdClick = {
                                     sound.playButtonClick()
                                     val payout = adminConfig.rewardedAdCoinPayout
@@ -1588,7 +1593,11 @@ private fun LudoCrownApp(
                                     if (!adminConfig.featureSpinWheel) { toastMsg = "🚧 Spin Wheel disabled by Admin"; return@HomeLobbyContent }
                                     sound.playButtonClick(); showSpinWheel = true
                                 },
-                                onDailyGoalsClick = { sound.playButtonClick(); selectedTab = BottomTab.EVENT },
+                                onDailyGoalsClick = {
+                                    sound.playButtonClick()
+                                    eventsInitialSubView = "goals"
+                                    selectedTab = BottomTab.EVENT
+                                },
                                 onStarterOfferClick = {
                                     sound.playButtonClick()
                                     focusStoreSku = StoreCatalog.starterPack
@@ -1615,6 +1624,7 @@ private fun LudoCrownApp(
                                 seasonTiers = repo.getSeasonTiers(),
                                 canClaimDailyBonus = repo.canClaimDailyBonus(),
                                 sound = sound,
+                                initialSubView = eventsInitialSubView,
                                 onClaimGoal = { g ->
                                     if (repo.claimDailyGoal(g)) {
                                         sound.playCoinReward()
@@ -1663,6 +1673,9 @@ private fun LudoCrownApp(
                                     val finalPrice = price * (100 - totalDisc) / 100
                                     repo.buyOrEquipItem(cat, id, finalPrice)
                                 },
+                                onToggleVoiceGender = { gender ->
+                                    repo.updateProfile { it.copy(voiceGender = gender) }
+                                },
                                 onShowMessage = { toastMsg = it }
                             )
 
@@ -1710,6 +1723,7 @@ private fun LudoCrownApp(
                                 return@RoyalBottomNavBar
                             }
                             sound.playButtonClick()
+                            if (tab == BottomTab.EVENT) eventsInitialSubView = "hub"
                             selectedTab = tab
                         }
                     )
@@ -1839,6 +1853,13 @@ private fun LudoCrownApp(
                     repo.updateProfile { it.copy(name = newName) }
                     toastMsg = "Profile name updated!"
                 },
+                onUpdateStatusBio = { bio ->
+                    repo.updateProfile { it.copy(statusBio = bio) }
+                },
+                onUpdateAvatarImage = { path ->
+                    repo.updateProfile { it.copy(avatarImagePath = path) }
+                    toastMsg = if (path.isBlank()) "Switched to Royal Avatar!" else "✅ Gallery profile photo saved!"
+                },
                 onOpenAvatars = {
                     showProfile = false
                     inventoryInitialCat = InventoryCategory.AVATARS
@@ -1930,8 +1951,10 @@ private fun LudoCrownApp(
                                 )
                             }
                             adminRepo.markPromoRedeemedLocally(code)
+                            toastMsg = "🎉 $msg"
                             onResult("🎉 $msg")
                         } else {
+                            toastMsg = "❌ $msg"
                             onResult("❌ $msg")
                         }
                     }

@@ -1,5 +1,6 @@
 package com.ludocrown.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,6 +74,12 @@ fun SnakesLaddersScreen(
     var winner by remember { mutableStateOf<String?>(null) }
     var winnerIsMe by remember { mutableStateOf(false) }
     var activeRollJob by remember { mutableStateOf<Job?>(null) }
+    var showExitConfirm by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = !inSetup && winner == null) {
+        sound.playButtonClick()
+        showExitConfirm = !showExitConfirm
+    }
 
     val diceSkin = remember(profile.equippedDiceId) {
         GameCatalog.diceSkins.firstOrNull { it.id == profile.equippedDiceId } ?: GameCatalog.diceSkins.first()
@@ -104,6 +111,7 @@ fun SnakesLaddersScreen(
                 }
                 val rolled = Random.nextInt(1, 7)
                 dice = rolled
+                if (rolled == 6) sound.playSixBonus()
 
                 val cur = positions[turnIdx]
                 val pName = seatName(turnIdx)
@@ -117,14 +125,14 @@ fun SnakesLaddersScreen(
                     }
                     if (pos in ladders) {
                         val top = ladders[pos]!!
-                        sound.playHomeReach()
+                        sound.playLadderClimb()
                         status = "🪜 $pName climbed $pos → $top!"
                         delay(240)
                         pos = top
                         positions[turnIdx] = pos
                     } else if (pos in snakes) {
                         val tail = snakes[pos]!!
-                        sound.playCapture()
+                        sound.playSnakeBite()
                         status = "🐍 $pName slid $pos → $tail!"
                         delay(240)
                         pos = tail
@@ -136,13 +144,23 @@ fun SnakesLaddersScreen(
                     if (pos == 100) {
                         winner = pName
                         winnerIsMe = (turnIdx == 0)
-                        sound.playVictory()
                         if (isCashTable) {
                             val (netPrize, rake) = RmgWalletMath.computePrizeAndRake(cashStake.toDouble(), playerCount, adminConfig.platformRakePercent)
-                            if (turnIdx == 0) onCashWinReward(netPrize, rake, cashStake.toDouble())
-                            else onCashLossLog(cashStake.toDouble())
+                            if (turnIdx == 0) {
+                                sound.playCashWin()
+                                sound.playVictory()
+                                onCashWinReward(netPrize, rake, cashStake.toDouble())
+                            } else {
+                                sound.playDefeat()
+                                onCashLossLog(cashStake.toDouble())
+                            }
                         } else {
-                            if (turnIdx == 0) onWinReward(350 * playerCount / 2)
+                            if (turnIdx == 0) {
+                                sound.playVictory()
+                                onWinReward(350 * playerCount / 2)
+                            } else {
+                                sound.playDefeat()
+                            }
                         }
                         return@launch
                     }
@@ -307,9 +325,14 @@ fun SnakesLaddersScreen(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 GoldBackButton(onClick = {
-                    activeRollJob?.cancel()
-                    rolling = false
-                    inSetup = true
+                    if (winner != null) {
+                        activeRollJob?.cancel()
+                        rolling = false
+                        inSetup = true
+                    } else {
+                        sound.playButtonClick()
+                        showExitConfirm = true
+                    }
                 })
                 OutlinedArcadeText(
                     if (isCashTable) {
@@ -492,6 +515,61 @@ fun SnakesLaddersScreen(
                             activeRollJob?.cancel()
                             onBack()
                         }, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        if (showExitConfirm && !inSetup && winner == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
+                contentAlignment = Alignment.Center
+            ) {
+                RoyalModalPanel(
+                    title = "⚠️ EXIT GAME?",
+                    ribbonRed = true,
+                    onClose = { showExitConfirm = false },
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Text(
+                        text = if (isCashTable) {
+                            "Aap ₹$cashStake Real Cash Snakes & Ladders khel rahe hain! Agar abhi bahar nikle toh entry fee forfeit ho jayegi."
+                        } else {
+                            "Snakes & Ladders match abhi chal raha hai! Kya aap sach mein bahar nikalna chahte hain?"
+                        },
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        RoyalGreenPillButton("▶ STAY", {
+                            sound.playButtonClick()
+                            showExitConfirm = false
+                        }, modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(23.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFFEF4444), Color(0xFFB91C1C))))
+                                .border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(23.dp))
+                                .clickable {
+                                    sound.playButtonClick()
+                                    showExitConfirm = false
+                                    activeRollJob?.cancel()
+                                    rolling = false
+                                    inSetup = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedArcadeText("🚪 YES, EXIT", fontSize = 14.sp)
+                        }
                     }
                 }
             }

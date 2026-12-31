@@ -2,6 +2,7 @@ package com.ludocrown.app.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
@@ -126,8 +127,22 @@ fun LudoGameScreen(
     val baseTurnSecs = (if (config.variant == LudoRuleVariant.RUSH) adminConfig.rushTurnSeconds else adminConfig.classicTurnSeconds).coerceAtLeast(5)
     var turnTimeLeft by remember { mutableIntStateOf(baseTurnSecs) }
     var showInGameMenu by remember { mutableStateOf(false) }
+    var showExitConfirm by remember { mutableStateOf(false) }
     var showEmojiDrawer by remember { mutableStateOf(false) }
     var showAdminDirector by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = match.phase != TurnPhase.MATCH_OVER) {
+        when {
+            showAdminDirector -> showAdminDirector = false
+            showEmojiDrawer -> showEmojiDrawer = false
+            showInGameMenu -> showInGameMenu = false
+            showExitConfirm -> showExitConfirm = false
+            else -> {
+                sound.playButtonClick()
+                showExitConfirm = true
+            }
+        }
+    }
     var adminPinUnlockedInMatch by remember { mutableStateOf(dbApi.hasAdminToken()) }
     var directorPinDraft by remember { mutableStateOf("") }
     var directorPinError by remember { mutableStateOf("") }
@@ -140,9 +155,11 @@ fun LudoGameScreen(
     var resultRecorded by remember(liveRoomKey) { mutableStateOf(false) }
     val recordedMoves = remember(liveRoomKey) { mutableStateListOf<RecordedMoveStep>() }
 
-    // Synchronous in-flight locks + remote event queues (eliminates remote multiplayer deadlocks & double-tap races!)
+    // Synchronous in-flight locks + remote event queues + authoritative turn sequence (zero online hangs!)
     var rollInFlight by remember(liveRoomKey) { mutableStateOf(false) }
     var moveInFlight by remember(liveRoomKey) { mutableStateOf(false) }
+    var syncSeq by remember(liveRoomKey) { mutableIntStateOf(0) }
+    val syncGson = remember { com.google.gson.Gson() }
     val pendingRemoteMoves = remember(liveRoomKey) { ArrayDeque<Pair<Int, Int>>() }
     val pendingRemoteRolls = remember(liveRoomKey) { ArrayDeque<Pair<Int, Int>>() }
 
@@ -195,15 +212,15 @@ fun LudoGameScreen(
         }
     }
 
-    // Dismiss "GAME START" banner after 1.4s
+    // Dismiss "GAME START" banner after 1.1s and immediately drain any remote roll that arrived early!
     LaunchedEffect(liveRoomKey) {
-        sound.playTokenExit()
-        delay(1400)
+        sound.playGameStart()
+        delay(1100)
         showGameStartBanner = false
     }
 
-    // Publish Live Match State & Recovery ONLY on stable phases (eliminates ~18 unordered POSTs per roll!)
-    LaunchedEffect(match, isMatchPaused, queuedDiceBySeat, repeatLockSeats) {
+    // Publish Live Match State & Recovery ONLY when actual board/turn changes (NEVER on every 1s Rush timer tick!)
+    LaunchedEffect(match.currentTurnSeat, match.phase, match.diceValue, match.players, isMatchPaused, queuedDiceBySeat, repeatLockSeats) {
         if (match.phase == TurnPhase.ROLLING || match.phase == TurnPhase.ANIMATING_MOVE) return@LaunchedEffect
         LiveMatchBridge.publishState(match, isMatchPaused, queuedDiceBySeat, repeatLockSeats)
         if (match.phase != TurnPhase.MATCH_OVER) {
@@ -316,6 +333,12 @@ fun LudoGameScreen(
                                 onDone = { next, effect ->
                                     logRealMove(beforeSnap, tokenId, next, effect)
                                     match = next
+                                    syncSeq++
+                                    if (!fromRemote && config.isRemoteMultiplayer && config.roomCode != null) {
+                                        try {
+                                            cloudManager.sendRoomAction(config.roomCode, "STATE", "$syncSeq:${syncGson.toJson(next)}")
+                                        } catch (_: Exception) {}
+                                    }
                                     if (effect.capturedColor != null) {
                                         captureFlashText = "💥 CAPTURED!"
                                     }
@@ -345,29 +368,20 @@ fun LudoGameScreen(
                 scope.launch {
                     try {
                         sound.playDiceRoll()
-                        // Remote rolls already carry authoritative diceVal — skip network round-trip to avoid deadlocks!
-                        val serverSyncJob = if (!fromRemote) {
-                            async(Dispatchers.IO) { dbApi.fetchLiveAdminControlsSync(liveRoomKey) }
-                        } else null
-
+                        // Instant 0ms dice roll! Background 1.5s poller already keeps LiveMatchBridge synced (zero 850ms network freeze!)
                         val animSteps = if (fromRemote) 4 else 6
                         repeat(animSteps) { step ->
                             diceAnimValue = Random.nextInt(1, 7)
                             diceRotation = (step + 1) * 60f
-                            delay(if (fromRemote) 40 else 55)
+                            delay(if (fromRemote) 35 else 48)
                         }
                         diceRotation = 0f
 
                         var queuedAdminRoll: Int? = null
-                        if (!fromRemote && serverSyncJob != null) {
-                            val latestServer = withTimeoutOrNull(850L) { serverSyncJob.await() }
-                            if (latestServer != null) {
-                                LiveMatchBridge.syncFromServerDice(latestServer.adminDiceBySeat, latestServer.adminRepeatSeats)
-                            }
+                        if (!fromRemote) {
                             queuedAdminRoll = LiveMatchBridge.consumeQueuedDiceForSeat(actingSeat)
                             if (queuedAdminRoll != null) {
-                                // Await consumption so 1.5s poller never resurrects single-use rigged dice!
-                                withContext(Dispatchers.IO) { dbApi.consumeAdminDiceSync(actingSeat, liveRoomKey) }
+                                scope.launch(Dispatchers.IO) { dbApi.consumeAdminDiceSync(actingSeat, liveRoomKey) }
                             }
                         }
 
@@ -391,12 +405,20 @@ fun LudoGameScreen(
                         val rolledState = LudoEngine.applyDiceRoll(match, forcedRoll ?: queuedAdminRoll ?: qaOverride ?: houseBotRoll)
                         diceAnimValue = rolledState.diceValue
                         match = rolledState
+                        syncSeq++
 
                         if (!fromRemote && config.isRemoteMultiplayer && config.roomCode != null) {
                             cloudManager.sendRoomAction(config.roomCode, "ROLL", "$actingSeat:${rolledState.diceValue}")
+                            // If roll had no movable tokens (turn immediately passed), broadcast authoritative STATE so opponent never stalls!
+                            if (rolledState.phase == TurnPhase.WAITING_FOR_ROLL) {
+                                try {
+                                    cloudManager.sendRoomAction(config.roomCode, "STATE", "$syncSeq:${syncGson.toJson(rolledState)}")
+                                } catch (_: Exception) {}
+                            }
                         }
 
                         if (rolledState.diceValue == 6) {
+                            sound.playSixBonus()
                             sound.speakCallout(if (profile.language == "हिन्दी") "छक्का! फिर से चलें" else "Six! Bonus roll!", profile.language)
                         }
                         turnTimeLeft = baseTurnSecs
@@ -477,7 +499,12 @@ fun LudoGameScreen(
         turnTimeLeft = baseTurnSecs
         while (turnTimeLeft > 0 && (match.phase == TurnPhase.WAITING_FOR_ROLL || match.phase == TurnPhase.WAITING_FOR_MOVE)) {
             delay(1000)
-            if (!isMatchPaused) turnTimeLeft--
+            if (!isMatchPaused) {
+                turnTimeLeft--
+                if (turnTimeLeft in 1..4 && isLocalControlFor(match.currentTurnSeat)) {
+                    sound.playTimerTick()
+                }
+            }
         }
         if (turnTimeLeft <= 0 && !isMatchPaused) {
             val shouldAct = !config.isRemoteMultiplayer || isLocalControlFor(match.currentTurnSeat)
@@ -486,6 +513,33 @@ fun LudoGameScreen(
                     triggerRoll(null, false)
                 } else if (match.phase == TurnPhase.WAITING_FOR_MOVE && match.movableTokenIds.isNotEmpty()) {
                     triggerMove(LudoEngine.chooseBestAIMove(match), false)
+                }
+            } else if (config.isRemoteMultiplayer && config.roomCode != null) {
+                // Remote opponent timed out or MQTT packet was lost! Request authoritative STATE sync first...
+                cloudManager.sendRoomAction(config.roomCode, "REQ_SYNC", "${config.mySeatIndex}:$syncSeq")
+                delay(4000)
+                // If STILL stuck at 0s on same remote seat after 4s grace, auto-play their timed-out turn so match NEVER hangs forever!
+                if (!isMatchPaused && turnTimeLeft <= 0 && !rollInFlight && !moveInFlight && match.phase != TurnPhase.MATCH_OVER) {
+                    if (match.phase == TurnPhase.WAITING_FOR_ROLL) {
+                        triggerRoll(null, true)
+                    } else if (match.phase == TurnPhase.WAITING_FOR_MOVE && match.movableTokenIds.isNotEmpty()) {
+                        triggerMove(LudoEngine.chooseBestAIMove(match), true)
+                    }
+                }
+            }
+        }
+    }
+
+    // Drain any queued remote ROLL/MOVE once GAME START banner clears!
+    LaunchedEffect(showGameStartBanner) {
+        if (!showGameStartBanner) {
+            val qr = pendingRemoteRolls.removeFirstOrNull()
+            if (qr != null && match.phase == TurnPhase.WAITING_FOR_ROLL && qr.first == match.currentTurnSeat) {
+                triggerRoll(qr.second, true)
+            } else {
+                val qm = pendingRemoteMoves.removeFirstOrNull()
+                if (qm != null && match.phase == TurnPhase.WAITING_FOR_MOVE && qm.first == match.controllingSeatForMove) {
+                    triggerMove(qm.second, true)
                 }
             }
         }
@@ -513,12 +567,16 @@ fun LudoGameScreen(
     LaunchedEffect(match.phase) {
         if (match.phase == TurnPhase.MATCH_OVER && !resultRecorded) {
             resultRecorded = true
-            sound.playVictory()
             val mySeat = if (config.mySeatIndex >= 0) config.mySeatIndex else 0
             val human = match.players.getOrNull(mySeat) ?: match.players.first()
             val won = if (config.isTeamUp) match.winningTeamId == human.teamId
             else if (config.twoWinnersSplit) human.finishedRank in 1..2
             else human.finishedRank == 1
+            when {
+                won && config.isCashMatch -> { sound.playCashWin(); sound.playVictory() }
+                won -> sound.playVictory()
+                else -> sound.playDefeat()
+            }
             val coinsDelta = when {
                 config.isCashMatch -> 0
                 config.twoWinnersSplit && human.finishedRank == 1 -> (config.prizePool * 65 / 100).coerceAtLeast(150)
@@ -566,7 +624,7 @@ fun LudoGameScreen(
                             val seat = sub[0].toIntOrNull()
                             val diceVal = sub[1].toIntOrNull()
                             if (seat != null && diceVal != null && seat != config.mySeatIndex) {
-                                if (match.phase == TurnPhase.ANIMATING_MOVE || moveInFlight) {
+                                if (showGameStartBanner || match.phase != TurnPhase.WAITING_FOR_ROLL || moveInFlight || rollInFlight) {
                                     pendingRemoteRolls.addLast(seat to diceVal)
                                 } else if (seat == match.currentTurnSeat) {
                                     triggerRoll(diceVal, true)
@@ -582,7 +640,7 @@ fun LudoGameScreen(
                             val seat = sub[0].toIntOrNull()
                             val tid = sub[1].toIntOrNull()
                             if (seat != null && tid != null && seat != config.mySeatIndex) {
-                                if (match.phase == TurnPhase.ROLLING || rollInFlight) {
+                                if (showGameStartBanner || match.phase != TurnPhase.WAITING_FOR_MOVE || rollInFlight || moveInFlight) {
                                     pendingRemoteMoves.addLast(seat to tid)
                                 } else if (seat == match.controllingSeatForMove) {
                                     triggerMove(tid, true)
@@ -590,6 +648,38 @@ fun LudoGameScreen(
                             }
                         } else {
                             parts[1].toIntOrNull()?.let { tid -> triggerMove(tid, true) }
+                        }
+                    }
+                    "REQ_SYNC" -> {
+                        // Opponent fell behind or missed a packet — send authoritative board state immediately!
+                        if (match.phase != TurnPhase.ROLLING && match.phase != TurnPhase.ANIMATING_MOVE) {
+                            try {
+                                cloudManager.sendRoomAction(code, "STATE", "$syncSeq:${syncGson.toJson(match)}")
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    "STATE" -> {
+                        val colon = parts[1].indexOf(':')
+                        if (colon > 0) {
+                            val remoteSeq = parts[1].substring(0, colon).toIntOrNull() ?: 0
+                            val jsonStr = parts[1].substring(colon + 1)
+                            if (remoteSeq > syncSeq && !rollInFlight && !moveInFlight) {
+                                try {
+                                    val synced = syncGson.fromJson(jsonStr, MatchState::class.java)
+                                    if (synced != null && synced.players.size == match.players.size) {
+                                        val safeSynced = when (synced.phase) {
+                                            TurnPhase.ROLLING, TurnPhase.ANIMATING_MOVE -> synced.copy(phase = TurnPhase.WAITING_FOR_ROLL, movableTokenIds = emptyList())
+                                            else -> synced
+                                        }
+                                        syncSeq = remoteSeq
+                                        match = safeSynced
+                                        diceAnimValue = safeSynced.diceValue
+                                        turnTimeLeft = baseTurnSecs
+                                        pendingRemoteRolls.clear()
+                                        pendingRemoteMoves.clear()
+                                    }
+                                } catch (_: Exception) {}
+                            }
                         }
                     }
                 }
@@ -926,6 +1016,7 @@ fun LudoGameScreen(
                             .border(1.5.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
                             .clickable(enabled = canReroll) {
                                 if (onSpendDiamonds(5)) {
+                                    sound.playPowerUp()
                                     if (config.isRemoteMultiplayer && config.roomCode != null) {
                                         cloudManager.sendRoomAction(config.roomCode, "REROLL", "$activeTurnSeat")
                                     }
@@ -958,7 +1049,7 @@ fun LudoGameScreen(
                                         shieldedSeats = match.shieldedSeats + activeTurnSeat,
                                         bannerText = "🛡️ Shield Active for 1 Round!"
                                     )
-                                    sound.playCoinReward()
+                                    sound.playPowerUp()
                                 }
                             }
                             .padding(vertical = 5.dp),
@@ -1030,7 +1121,7 @@ fun LudoGameScreen(
                             fontSize = 22.sp,
                             modifier = Modifier.clickable {
                                 if (isMutedUser) return@clickable
-                                sound.playButtonClick()
+                                sound.playEmojiPop()
                                 floatingReaction = profile.name to em
                                 config.roomCode?.let { cloudManager.sendRoomAction(it, "EMOJI", em) }
                             }
@@ -1074,6 +1165,7 @@ fun LudoGameScreen(
                                         .background(Color(0xFF1D4ED8))
                                         .border(1.dp, LudoPalette.GoldBorder, RoundedCornerShape(10.dp))
                                         .clickable {
+                                            sound.playEmojiPop()
                                             floatingReaction = profile.name to qc.text
                                             config.roomCode?.let { cloudManager.sendRoomAction(it, "EMOJI", qc.text) }
                                             showEmojiDrawer = false
@@ -1151,13 +1243,81 @@ fun LudoGameScreen(
                             .border(2.dp, Color.White, RoundedCornerShape(22.dp))
                             .clickable {
                                 showInGameMenu = false
-                                onClearRecovery(liveRoomKey)
-                                lanManager.stopAll()
-                                onExitToHome()
+                                if (match.phase == TurnPhase.MATCH_OVER) {
+                                    onClearRecovery(liveRoomKey)
+                                    lanManager.stopAll()
+                                    onExitToHome()
+                                } else {
+                                    sound.playButtonClick()
+                                    showExitConfirm = true
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         OutlinedArcadeText("🚪 Quit to Home", fontSize = 15.sp)
+                    }
+                }
+            }
+        }
+
+        // Exit Match Confirmation Modal (protects both Back button & Quit to Home)
+        if (showExitConfirm) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
+                contentAlignment = Alignment.Center
+            ) {
+                RoyalModalPanel(
+                    title = "⚠️ EXIT MATCH?",
+                    ribbonRed = true,
+                    onClose = { showExitConfirm = false },
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Text(
+                        text = when {
+                            config.isCashMatch -> "Aap ₹${config.cashEntryInr.toInt()} Real Cash match khel rahe hain! Agar abhi bahar nikle toh entry fee forfeit ho jayegi."
+                            config.isRemoteMultiplayer -> "Aap Live Online match mein hain. Kya aap sach mein match chhod kar Home jaana chahte hain?"
+                            else -> "Match abhi chal raha hai! Kya aap sach mein game se bahar nikalna chahte hain?"
+                        },
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        RoyalGreenPillButton(
+                            text = "▶ STAY",
+                            onClick = {
+                                sound.playButtonClick()
+                                showExitConfirm = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(23.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFFEF4444), Color(0xFFB91C1C))))
+                                .border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(23.dp))
+                                .clickable {
+                                    sound.playButtonClick()
+                                    showExitConfirm = false
+                                    onClearRecovery(liveRoomKey)
+                                    lanManager.stopAll()
+                                    onExitToHome()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedArcadeText("🚪 YES, EXIT", fontSize = 14.sp)
+                        }
                     }
                 }
             }
@@ -1408,9 +1568,14 @@ private suspend fun performTokenMove(
         shieldedSeats = latestBeforeDone.shieldedSeats
     )
     val (finalState, effect) = LudoEngine.applyTokenMove(baseForApply, tokenId)
+    val movedTok = finalState.players.getOrNull(seat)?.tokens?.firstOrNull { it.id == tokenId }
+    val landedSafe = movedTok != null &&
+        movedTok.progress in 0..finalState.maxOuterProgress &&
+        finalState.globalTrackIndex(player.armIndex, movedTok.progress)?.let { finalState.isSafeGlobalCell(it) } == true
     when {
         effect.capturedColor != null -> sound.playCapture()
         effect.reachedHome -> sound.playHomeReach()
+        landedSafe && !effect.exitedYard -> sound.playSafeStar()
         !effect.exitedYard -> sound.playTokenStep()
     }
     onDone(finalState, effect)

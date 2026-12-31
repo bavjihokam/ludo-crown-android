@@ -1,8 +1,10 @@
 package com.ludocrown.app.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +30,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.ContentScale
+import java.io.File
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.TextStyle
@@ -283,6 +287,39 @@ fun OutlinedArcadeText(
  * Modern Frosted-Glass Royal Top Header Bar with custom vector currency pills & clean 8dp rhythm.
  */
 @Composable
+fun ProfileAvatarImage(
+    avatarImagePath: String,
+    fallbackEmoji: String,
+    bgHex: Long,
+    emojiSize: TextUnit,
+    modifier: Modifier = Modifier
+) {
+    val bmp = remember(avatarImagePath) {
+        if (avatarImagePath.isNotBlank()) {
+            val f = File(avatarImagePath)
+            if (f.exists()) try { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() } catch (_: Exception) { null } else null
+        } else null
+    }
+    Box(
+        modifier = modifier.background(
+            Brush.radialGradient(listOf(Color(bgHex), Color(bgHex).copy(alpha = 0.72f)))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "Profile Photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(fallbackEmoji, fontSize = emojiSize)
+        }
+    }
+}
+
+@Composable
 fun RoyalTopBar(
     profile: PlayerProfile,
     onProfileClick: () -> Unit,
@@ -320,21 +357,17 @@ fun RoyalTopBar(
                     .padding(end = 6.dp)
             ) {
                 Box {
-                    Box(
+                    ProfileAvatarImage(
+                        avatarImagePath = profile.avatarImagePath,
+                        fallbackEmoji = avatar.emoji,
+                        bgHex = avatar.bgHex,
+                        emojiSize = 23.sp,
                         modifier = Modifier
                             .size(44.dp)
                             .shadow(6.dp, RoundedCornerShape(12.dp))
                             .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(Color(avatar.bgHex), Color(avatar.bgHex).copy(alpha = 0.7f))
-                                )
-                            )
-                            .border(2.2.dp, Color(frame.borderHex), RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(avatar.emoji, fontSize = 23.sp)
-                    }
+                            .border(2.2.dp, Color(frame.borderHex), RoundedCornerShape(12.dp))
+                    )
                     // Online emerald pulse dot
                     Box(
                         modifier = Modifier

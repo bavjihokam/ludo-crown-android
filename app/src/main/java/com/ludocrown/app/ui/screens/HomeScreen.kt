@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -161,7 +162,7 @@ fun HomeLobbyContent(
                     onClick = onDailyGoalsClick
                 )
                 RailGlassBadge(
-                    icon = Icons.Rounded.MenuBook,
+                    icon = Icons.AutoMirrored.Rounded.MenuBook,
                     label = "GUIDE",
                     bgColors = listOf(Color(0xFF2563EB), Color(0xFF1E3A8A)),
                     iconTint = Color(0xFFE0F2FE),
