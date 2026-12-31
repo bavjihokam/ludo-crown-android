@@ -1,7 +1,11 @@
 package com.ludocrown.app.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +32,14 @@ import com.ludocrown.app.data.*
 import com.ludocrown.app.network.CloudDatabaseApi
 import com.ludocrown.app.ui.components.*
 import com.ludocrown.app.ui.theme.LudoPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 /**
  * 🎧 Customer Support & Dispute Ticket Desk (MongoDB-backed with live Admin Reply & Refund!)
@@ -241,8 +253,36 @@ fun SupportCenterScreen(
     }
 }
 
+private fun launchApkInstaller(context: Context, apkFile: File): String {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+        try {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+        } catch (_: Exception) {}
+        return "⚠️ Allow 'Install unknown apps' for Ludo Crown, then tap INSTALL APK!"
+    }
+    return try {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+        "✅ Installer opened! Tap Install to update Ludo Crown."
+    } catch (e: Exception) {
+        "❌ Installer error: ${e.message ?: "Unable to launch installer"}"
+    }
+}
+
 /**
- * 🚀 Force / Optional App Auto-Update Modal (Controlled live from Web Super Admin!)
+ * 🚀 100% Free Self-Hosted In-App APK Auto-Updater Modal (v8.1.0):
+ * - Streams APK directly inside the app with live 0%–100% progress bar & MB counter
+ * - Validates APK ZIP header (auto-falls back to browser if URL is a webpage instead of .apk)
+ * - Auto-requests Unknown Sources permission on Android 8+ & launches FileProvider Package Installer!
  */
 @Composable
 fun AppUpdateModal(
@@ -255,6 +295,111 @@ fun AppUpdateModal(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downloading by remember { mutableStateOf(false) }
+    var progressPct by remember { mutableIntStateOf(0) }
+    var progressText by remember { mutableStateOf("") }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var statusMsg by remember { mutableStateOf("") }
+
+    val cleanUrl = downloadUrl.ifBlank { "https://github.com/bavjihokam/ludo-crown-android/releases/latest" }.trim()
+
+    fun openInBrowser() {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {}
+    }
+
+    fun startInAppDownload() {
+        if (downloading) return
+        val existing = downloadedApk
+        if (existing != null && existing.exists() && existing.length() > 100_000L) {
+            statusMsg = launchApkInstaller(context, existing)
+            return
+        }
+        downloading = true
+        progressPct = 0
+        progressText = "Connecting..."
+        statusMsg = ""
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val client = OkHttpClient.Builder()
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(60, TimeUnit.SECONDS)
+                        .build()
+                    val req = Request.Builder().url(cleanUrl).get().build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            return@withContext Pair<File?, String>(null, "HTTP ${resp.code}")
+                        }
+                        val ctype = (resp.header("Content-Type") ?: "").lowercase()
+                        if (ctype.contains("text/html")) {
+                            return@withContext Pair<File?, String>(null, "HTML_PAGE")
+                        }
+                        val body = resp.body ?: return@withContext Pair<File?, String>(null, "Empty response")
+                        val total = body.contentLength()
+                        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                        dir.listFiles()?.forEach { it.delete() }
+                        val target = File(dir, "LudoCrown-v${latestVersion.replace(Regex("[^0-9A-Za-z._-]"), "")}.apk")
+                        val buf = ByteArray(16 * 1024)
+                        var copied = 0L
+                        var headerChecked = false
+                        body.byteStream().use { input ->
+                            FileOutputStream(target).use { output ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    if (!headerChecked) {
+                                        headerChecked = true
+                                        // Valid APK is a ZIP archive starting with 'P' 'K' (0x50 0x4B)
+                                        if (n < 2 || buf[0] != 0x50.toByte() || buf[1] != 0x4B.toByte()) {
+                                            target.delete()
+                                            return@withContext Pair<File?, String>(null, "HTML_PAGE")
+                                        }
+                                    }
+                                    output.write(buf, 0, n)
+                                    copied += n
+                                    val mbDone = String.format("%.1f", copied / (1024.0 * 1024.0))
+                                    if (total > 0) {
+                                        val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                                        val mbTot = String.format("%.1f", total / (1024.0 * 1024.0))
+                                        withContext(Dispatchers.Main) {
+                                            progressPct = pct
+                                            progressText = "$mbDone MB / $mbTot MB ($pct%)"
+                                        }
+                                    } else {
+                                        withContext(Dispatchers.Main) {
+                                            progressText = "Downloaded $mbDone MB..."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Pair<File?, String>(target, "OK")
+                    }
+                } catch (e: Exception) {
+                    Pair<File?, String>(null, e.message ?: "Download failed")
+                }
+            }
+            downloading = false
+            val file = result.first
+            val err = result.second
+            if (file != null && file.exists()) {
+                downloadedApk = file
+                progressPct = 100
+                statusMsg = launchApkInstaller(context, file)
+            } else if (err == "HTML_PAGE") {
+                statusMsg = "🌐 Opening release download page in browser..."
+                openInBrowser()
+            } else {
+                statusMsg = "❌ Download failed ($err). Tap 'Open in Browser' below."
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -265,10 +410,10 @@ fun AppUpdateModal(
         RoyalModalPanel(
             title = if (forced) "🚀 REQUIRED UPDATE" else "✨ NEW UPDATE AVAILABLE",
             ribbonRed = forced,
-            onClose = if (forced) null else onDismiss,
+            onClose = if (forced || downloading) null else onDismiss,
             modifier = Modifier.padding(20.dp)
         ) {
-            Text("👑 v$currentVersion → v$latestVersion", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 16.sp)
+            Text("👑 v$currentVersion → v$latestVersion", color = LudoPalette.GoldText, fontWeight = FontWeight.Black, fontSize = 17.sp)
             Spacer(Modifier.height(8.dp))
             Text(
                 releaseNotes.ifBlank { "A newer version of Ludo Crown is available with performance & security upgrades!" },
@@ -276,22 +421,69 @@ fun AppUpdateModal(
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
             )
+
+            if (downloading || progressPct > 0) {
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF06112E))
+                        .border(1.dp, LudoPalette.GoldBorder, RoundedCornerShape(6.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth((progressPct / 100f).coerceIn(0.04f, 1f))
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFF22C55E), Color(0xFFFACC15))))
+                    )
+                }
+                if (progressText.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(progressText, color = Color(0xFFBAE6FD), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (statusMsg.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    statusMsg,
+                    color = if (statusMsg.startsWith("❌")) Color(0xFFFCA5A5) else Color(0xFF4ADE80),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+
             Spacer(Modifier.height(14.dp))
             RoyalGreenPillButton(
-                text = "⬇️ DOWNLOAD & UPDATE NOW",
-                onClick = {
-                    try {
-                        val url = downloadUrl.ifBlank { "https://github.com/bavjihokam/ludo-crown-android/releases/latest" }
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    } catch (_: Exception) {
-                    }
+                text = when {
+                    downloading -> "⏳ DOWNLOADING ($progressPct%)..."
+                    downloadedApk != null -> "📦 INSTALL APK NOW"
+                    else -> "⬇️ DOWNLOAD & UPDATE NOW"
                 },
+                enabled = !downloading,
+                onClick = { startInAppDownload() },
                 modifier = Modifier.fillMaxWidth()
             )
-            if (!forced) {
-                Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "🌐 Open Download Link in Browser",
+                color = Color(0xFF93C5FD),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !downloading) { openInBrowser() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+
+            if (!forced && !downloading) {
+                Spacer(Modifier.height(6.dp))
                 RoyalBluePillButton("Later", onDismiss, modifier = Modifier.fillMaxWidth())
-            } else {
+            } else if (forced) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "🛡️ Super Admin Login",

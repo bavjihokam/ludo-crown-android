@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <intent>
@@ -42,19 +43,21 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Deep-Link: ludocrown://join/ROOMCODE -->
+            <!-- Deep-Link: ludocrown://join/ROOMCODE, ludocrown://room/ROOMCODE, ludocrown://join?code=ROOMCODE -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ludocrown" android:host="join" />
+                <data android:scheme="ludocrown" android:host="room" />
+                <data android:scheme="ludocrown" android:host="open" />
             </intent-filter>
             <!-- Web Deep-Link: https://ludo-crown-admin.vercel.app/join/ROOMCODE -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="ludo-crown-admin.vercel.app" android:pathPrefix="/join/" />
+                <data android:scheme="https" android:host="ludo-crown-admin.vercel.app" android:pathPrefix="/join" />
             </intent-filter>
         </activity>
 

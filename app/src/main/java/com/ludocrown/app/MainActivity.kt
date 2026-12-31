@@ -68,12 +68,17 @@ class MainActivity : ComponentActivity() {
 
     private fun extractDeepLinkRoom(intent: android.content.Intent?) {
         val uri = intent?.data ?: return
-        val segments = uri.pathSegments ?: emptyList()
+        val segments = uri.pathSegments?.filter { it.isNotBlank() } ?: emptyList()
+        val queryCode = uri.getQueryParameter("code")
+            ?: uri.getQueryParameter("room")
+            ?: uri.getQueryParameter("roomCode")
         val room = when {
-            uri.scheme.equals("ludocrown", true) && uri.host.equals("join", true) -> segments.firstOrNull()
-            segments.size >= 2 && segments[0].equals("join", true) -> segments[1]
+            !queryCode.isNullOrBlank() -> queryCode
+            uri.scheme.equals("ludocrown", true) && (uri.host.equals("join", true) || uri.host.equals("room", true)) -> segments.firstOrNull()
+            segments.size >= 2 && (segments[0].equals("join", true) || segments[0].equals("room", true)) -> segments[1]
+            uri.scheme.equals("ludocrown", true) && segments.isNotEmpty() -> segments.lastOrNull()
             else -> null
-        }?.trim()?.uppercase()
+        }?.replace(Regex("[^A-Za-z0-9_-]"), "")?.trim()?.uppercase()
         if (!room.isNullOrBlank()) {
             deepLinkRoomFlow.value = room
         }
@@ -634,12 +639,16 @@ private fun LudoCrownApp(
         }
     }
 
-    // Deep-Link Auto-Join Room (respects Auth Gate, Maintenance, Ban, and charges Entry/Escrow!)
+    // Deep-Link Auto-Join Room (dismisses open modals, respects Auth Gate, Maintenance, Ban & charges Entry/Escrow!)
     LaunchedEffect(deepLinkRoom, destination, adminConfig.maintenanceMode, isUserBanned) {
         val rc = deepLinkRoom ?: return@LaunchedEffect
         if (destination == AppDestination.SPLASH || destination == AppDestination.AUTH_GATE || !repo.hasPassedAuthGate()) return@LaunchedEffect
         if (adminConfig.maintenanceMode || isUserBanned) return@LaunchedEffect
         onConsumeDeepLink()
+        activeSetupModal = ActiveSetupModal.NONE
+        showProfile = false
+        showStoreDeals = false
+        showSettings = false
         toastMsg = "🔗 Deep-Link: Joining Room $rc..."
         dbApi.joinPrivateRoom(rc, playerId, profile.name) { ok, room, seatIdx, err ->
             if (ok && room != null) {
@@ -659,7 +668,7 @@ private fun LudoCrownApp(
                 diamonds = profile.diamonds,
                 wins = profile.gamesWon,
                 level = profile.level,
-                version = "7.3.0"
+                version = BuildConfig.VERSION_NAME
             )
         }
     }
